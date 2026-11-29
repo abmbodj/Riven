@@ -42,7 +42,7 @@ JSON by (kind, name). Re-run after any dashboard change or `db push`.
 | `group_members_insert` | wide (self-insert allowed) | narrow | fixed by 20261129120000 once pushed |
 | two legacy `users` policies | present | dropped | fixed by 20261129120000 once pushed |
 | `avatars` bucket | **missing** | created by a migration | avatar uploads likely fail in production (audit) |
-| `handle_new_user` | no `SET search_path` | pinned | SECURITY DEFINER without search_path in production (audit) |
+| `handle_new_user` | no `SET search_path` | pinned by 20261129140000 | fixed once pushed |
 | `user_push_*` timestamps/flags | NOT NULL | nullable | initDb created the tables locally before the migration |
 | `user_push_devices` | `platform = 'ios'` check, no `installation_id` unique | unique, no check | same ordering cause |
 | `users.canvas_auto_sync_enabled` | NOT NULL | nullable | same |

@@ -33,7 +33,7 @@ for your approval per the ground rules.
 | 19 | **Anyone could join any study group without its code**: production's `group_members_insert` had been re-widened after the 2026-06 remediation. | 4 | 1 | security | **Fixed in repo** (approved): same migration and journey. Needs `db push`. |
 | 20 | **Stripe webhook rejected every event since 2026-06-15** (sync `constructEvent` in Deno). | 5 | 1 | billing | **Fixed in repo** (approved, be773c0); runbook docs/runbooks/stripe-webhook-400s.md. Needs deploy. |
 | 21 | **No `avatars` bucket in production** although the client uploads avatars there (and a migration creates it). | 3 | 1 | storage | Confirm avatar upload in production; recreate the bucket if missing. |
-| 22 | Production `handle_new_user` is SECURITY DEFINER **without SET search_path** (CLAUDE.md invariant); the 2026-11-06 pin migration's effect is missing there, as is the "skip empty audio retry" cron change. | 3 | 1 | security, drift | A migration re-pinning it, after the `db push` above. **ASK** (schema). |
+| 22 | Production `handle_new_user` is SECURITY DEFINER **without SET search_path** (CLAUDE.md invariant); the 2026-11-06 pin migration's effect is missing there, as is the "skip empty audio retry" cron change. | 3 | 1 | security, drift | **Fixed in repo** (approved): 20261129140000 pins it (it had been deliberately excluded from 20261106144609 pending verification). The cron-command drift remains. |
 | 23 | `push-dispatch` (called by cron with a plain secret) has no `verify_jwt = false` in config.toml, so a standard deploy would break push notifications. | 3 | 1 | deploy | Suggested as a separate task. |
 
 ## Proposed order
