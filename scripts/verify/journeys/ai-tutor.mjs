@@ -65,4 +65,12 @@ export default async function ({ page, step, expect, signIn, sql, fakeCalls }) {
     expect(fakeCalls().some((c) => c.route === 'openai.chat:grade.tutor')).toBe(true);
     await expect.poll(async () => (await sql("select coalesce(jsonb_typeof(study_state), 'null') as t from public.study_guides where id = $1", [guideId]))[0].t, { timeout: 15_000 }).toBe('object');
   });
+
+  await step('the grade was made against the stored card and recorded for XP', async () => {
+    const rows = await sql('select card_id, outcome from public.tutor_card_outcomes where guide_id = $1', [guideId]);
+    expect(rows.length).toBe(1);
+    expect(rows[0].outcome).toBe('correct');
+    const [{ cards }] = await sql("select guide_data -> 'cards' as cards from public.study_guides where id = $1", [guideId]);
+    expect(cards.map((c) => c.id)).toContain(rows[0].card_id);
+  });
 }

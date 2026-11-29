@@ -18,8 +18,13 @@ Ask questions any time in the **Ask River** box.
   cards → `study_guides` (`guide_data` JSON, `content` Tiptap summary).
 - `tutor-chat`: embeds the question (Gemini), retrieves `source_chunks`
   (`match_source_chunks`), answers with citations or refuses. Needs `GEMINI_API_KEY`.
-- `grade-tutor-answer`: AI grading into correct / partial / incorrect / misconception;
-  `study_guides.study_state` saved; `study-session-complete` on progress.
+- `grade-tutor-answer`: AI grading into correct / partial / incorrect / misconception,
+  against the stored card (`guideId` + `cardId`); each grade is recorded in
+  `tutor_card_outcomes`. `study_guides.study_state` saved (UI only).
+- `study-session-complete`: awards XP through `award_xp` / `xp_ledger` from recorded
+  outcomes only (20 per mastered card, 10 daily bonus per guide, +12 cram); see
+  docs/design/study-session-xp.md. Offline grades are queued (`utils/tutorGradeQueue.ts`)
+  and resubmitted. Journey `tutor-xp-integrity`.
 
 ## Drive it
 

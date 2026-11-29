@@ -1,14 +1,4 @@
 {
-  "knownViolations": [
-    "X1-xp-at-most-once | exam-duplicate-request",
-    "X1-xp-at-most-once | exam-replay-after-reset",
-    "X1-xp-at-most-once | tutor-duplicate-submit",
-    "X1-xp-at-most-once | tutor-replay-after-reset",
-    "X2-no-lost-xp | exam-duplicate-request",
-    "X2-no-lost-xp | exam-single-request",
-    "X2-no-lost-xp | tutor-duplicate-submit",
-    "X3-marked-means-credited | exam-duplicate-request",
-    "X3-marked-means-credited | exam-single-request"
-  ],
-  "note": "Violations of the exam-complete / study-session-complete model at the sync commit in SKILL.md. Remove an entry only after the fix is merged and the checker lists it under baseline.fixed."
+  "knownViolations": [],
+  "note": "Violations of the exam-complete / study-session-complete model at the sync commit in SKILL.md. Remove an entry only after the fix is merged and the checker lists it under baseline.fixed. Run with --legacy for the pre-ledger what-if."
 }

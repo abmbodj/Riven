@@ -1,6 +1,6 @@
 ---
 name: verify-xp-awards
-description: Exhaustively checks that server-side XP awards (exam-complete with the exam_attempts.xp_awarded guard, study-session-complete for tutor sessions) grant XP at most once, never lose XP to a concurrent award, and survive a killed request, by exploring every interleaving of their SQL statements, duplicate requests and the direct PostgREST writes RLS allows. Use before merging changes to exam-complete, study-session-complete, study_user_stats, exam_attempts / study_guides RLS, or ExamView/GuideView XP calls, or when asked whether XP can be farmed or lost.
+description: Exhaustively checks that server-side XP awards (exam-complete and study-session-complete crediting through the xp_ledger / award_xp ledger, tutor XP from recorded tutor_card_outcomes) grant XP at most once, never lose XP to a concurrent award, and survive a killed request, by exploring every interleaving of their SQL statements, duplicate requests and the direct PostgREST writes RLS allows. Use before merging changes to exam-complete, study-session-complete, study_user_stats, exam_attempts / study_guides RLS, or ExamView/GuideView XP calls, or when asked whether XP can be farmed or lost.
 ---
 
 # verify-xp-awards
@@ -16,6 +16,7 @@ request, and a student cannot mint XP by writing their own rows.**
 ```bash
 node .claude/skills/verify-xp-awards/check.mjs          # <0.1 s, JSON vs baseline.json
 node .claude/skills/verify-xp-awards/check.mjs --trace
+node .claude/skills/verify-xp-awards/check.mjs --legacy   # what-if: the pre-ledger handlers (always exit 0)
 ```
 
 Exit 0 = matches baseline; 1 = new violation; 2 = a baseline violation is gone.
@@ -28,12 +29,17 @@ interleaving of 2-3 requests, at most one request killed between two statements.
 `computeExamXp` is mirrored verbatim (`exam-complete/index.ts:19-25`); `levelFromXp` is
 imported from `_shared/leveling.mjs`.
 
-| Actor | Steps (cited) |
+| Actor | Steps |
 |---|---|
-| exam-complete | SELECT attempt 49-54; SELECT stats 60-65; guard + `UPDATE ... WHERE xp_awarded IS NULL` 71-93 (row count unchecked); UPSERT xp = read + earned 98-107 |
-| study-session-complete | SELECT guide.study_state 199-204; compute + UPDATE study_state 221-255; SELECT stats 357-361; UPSERT 372-381 |
-| tamper (exam) | PostgREST `UPDATE exam_attempts SET xp_awarded=NULL` (policy `exam_attempts_update`, `migrations/20260316120000_study_dashboard_tables.sql:170-172`, no column restriction) |
-| tamper (guide) | PostgREST `UPDATE study_guides SET study_state` (`GuideView.jsx:483`, `authApi.js:2517`) |
+| exam-complete | SELECT attempt (`xp_awarded` set -> return 0); `award_xp('exam_attempt', id)`; `UPDATE exam_attempts SET xp_awarded, score, total WHERE xp_awarded IS NULL`; UPDATE level |
+| study-session-complete | SELECT `tutor_card_outcomes`; UPDATE `study_state` (UI only); `award_xp` per mastered card + daily bonus; UPSERT stats without `xp_total` |
+| `award_xp` (migration 20261129160000) | one atomic step: ledger INSERT ... ON CONFLICT DO NOTHING and, only if inserted, `xp_total = xp_total + xp` |
+| tamper (exam) | PostgREST `UPDATE exam_attempts SET xp_awarded=NULL`: refused by the guard trigger (20261129130000) |
+| tamper (guide) | PostgREST `UPDATE study_guides SET study_state` (still allowed; XP no longer reads it) |
+| tamper (stats) | PostgREST `UPDATE study_user_stats SET xp_total`: refused, no client write grant (20261129160000) |
+
+`--legacy` swaps in the pre-ledger programs (read-modify-write of `xp_total`, XP from the
+`study_state` diff, writable `xp_awarded` and `study_user_stats`) to show what the ledger fixed.
 
 | Invariant | Statement |
 |---|---|
@@ -43,23 +49,24 @@ imported from `_shared/leveling.mjs`.
 
 ## Known findings (baseline.json)
 
-1. **Double grant on duplicate request** (`X1 | exam-duplicate-request`): request 2 reads
-   `xp_awarded = NULL` before request 1 marks it; its own conditional UPDATE matches 0 rows
-   but the handler never checks, so it upserts XP again.
+None. All fixed on 2026-11-29 by the XP ledger (docs/design/study-session-xp.md,
+migration `20261129160000_xp_ledger_and_tutor_outcomes.sql`); `--legacy` still shows each:
+
+1. **Double grant on duplicate request** (`X1 | exam-duplicate-request`, `X1 | tutor-duplicate-submit`).
 2. **XP farming via RLS** (`X1 | exam-replay-after-reset`, `X1 | tutor-replay-after-reset`):
-   the student resets `xp_awarded` (or `study_state`) on their own row through PostgREST
-   and replays; each replay grants full XP. (Also, `exam_attempts` rows with any
-   `score`/`total` are client-inserted: `authApi.js:2616-2648`.)
-3. **Lost update between XP sources** (`X2`): both handlers do read-modify-write of
-   `xp_total`; concurrent exam + tutor completion keeps only one award.
-4. **Crash between mark and credit** (`X3`): killed after the mark, before the upsert:
-   the attempt says awarded, XP is missing, and every retry returns `alreadyAwarded`.
-5. **Tutor duplicate submit** (`X1 | tutor-duplicate-submit`): two submits read the same
-   "before" state and both grant.
+   reset `xp_awarded` / `study_state` on one's own row and replay.
+3. **Lost update between XP sources** (`X2`): read-modify-write of `xp_total`.
+4. **Crash between mark and credit** (`X3`): the attempt said awarded, XP was missing.
+5. **Direct write of `xp_total`** (`X1 | stats-direct-write`, found 2026-11-29 and confirmed
+   read-only in production): `study_user_stats` had a client UPDATE/INSERT policy with full
+   column grants, so a student could set any XP and level.
 
 ## Scope and limits
 
-XP amounts are fixed stand-ins (exam 8/10 -> 100, session 50); achievements, streaks,
+XP amounts are fixed stand-ins (exam 8/10 -> 100, one tutor unit 50); the per-card unit
+selection is the real `planTutorAwards` logic, unit-tested in `server/test/tutor-xp-core.test.js`
+rather than modeled here. Forged `mock_exams` rows (a client can insert its own exam, then
+earn XP on it) are out of scope. Achievements, streaks,
 `study_sessions` rows and level-up toasts are not modeled. Statement atomicity is assumed
 (each PostgREST call is one statement under READ COMMITTED).
 
@@ -67,9 +74,11 @@ XP amounts are fixed stand-ins (exam 8/10 -> 100, session 50); achievements, str
 
 | Check part | Real code |
 |---|---|
-| `EXAM` | `supabase/functions/exam-complete/index.ts` 19-25, 49-107 |
-| `STUDY` | `supabase/functions/study-session-complete/index.ts` 199-255, 357-381 |
-| `TAMPER_*` | `migrations/20260316120000_study_dashboard_tables.sql` 170-172, `20260611120000_exam_attempt_xp.sql`; `client/src/pages/GuideView.jsx` 483 |
+| `EXAM` | `supabase/functions/exam-complete/index.ts` |
+| `STUDY` | `supabase/functions/study-session-complete/index.ts`, `_shared/tutorXpCore.mjs` |
+| `awardXp` | `award_xp()` in `migrations/20261129160000_xp_ledger_and_tutor_outcomes.sql` |
+| `TAMPER_*` | `migrations/20261129130000_guard_exam_attempt_xp_columns.sql`, `20261129160000_...`; `client/src/pages/GuideView.jsx` |
+| `LEGACY_*` | the handlers before this change (commit 9abbab1) |
 
 **Sync commit: `a2da44d`.**
 

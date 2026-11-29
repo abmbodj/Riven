@@ -33,37 +33,58 @@ const EXAM_XP = computeExamXp(ATTEMPT.score, ATTEMPT.total); // 100
 const STUDY_XP = 50; // stand-in for calculateSessionXp(before=fresh, after=mastered) > 0
 const BASE_XP = 100;
 
+const LEGACY = process.argv.includes('--legacy'); // what-if: the pre-ledger handlers (2026-11-29 before 20261129160000)
+
 // ---------- request programs: one entry per SQL statement ----------
-// exam-complete/index.ts
+// award_xp() (migration 20261129160000): INSERT INTO xp_ledger ... ON CONFLICT DO NOTHING and,
+// only if a row was inserted, xp_total = xp_total + xp, in one statement/transaction.
+const awardXp = (db, unit, xp, counter) => {
+    if (db.ledger.includes(unit)) return;
+    db.ledger.push(unit); db.ledger.sort(); db.xp += xp; db[counter]++;
+};
+// exam-complete/index.ts (ledger version)
 const EXAM = [
+    { at: 'SELECT attempt', label: 'SELECT exam_attempts (answers, xp_awarded); xp_awarded set -> return 0', run: (db) => (db.awarded != null ? 'exit' : undefined) },
+    { at: 'rpc award_xp', label: "award_xp('exam_attempt', attempt id)", run: (db) => awardXp(db, 'exam', EXAM_XP, 'examCredits') },
+    { at: 'UPDATE attempt', label: 'UPDATE exam_attempts SET xp_awarded, score, total WHERE xp_awarded IS NULL', run: (db) => { if (db.awarded == null) db.awarded = EXAM_XP; } },
+    { at: 'UPDATE level', label: 'UPDATE study_user_stats SET level (from returned xp_total)', run: () => {} },
+];
+// study-session-complete/index.ts (ledger version): XP from tutor_card_outcomes only.
+const STUDY = [
+    { at: 'SELECT outcomes', label: 'SELECT tutor_card_outcomes for the guide (one recorded correct answer)', run: (db, l) => { l.units = db.outcomes; } },
+    { at: 'UPDATE study_state', label: 'UPDATE study_guides SET study_state = after (UI only)', run: (db) => { db.guide = 'mastered'; } },
+    { at: 'rpc award_xp', label: "award_xp('tutor_card_mastered' + daily bonus)", run: (db, l) => { if (l.units) awardXp(db, 'tutor', STUDY_XP, 'studyCredits'); } },
+    { at: 'UPSERT stats', label: 'UPSERT study_user_stats (level, sessions_completed; never xp_total)', run: () => {} },
+];
+// Pre-ledger handlers, kept for --legacy (what-if) runs.
+const LEGACY_EXAM = [
     { at: '49-54', label: 'SELECT exam_attempts (score, total, xp_awarded)', run: (db, l) => { l.awarded = db.awarded; } },
     { at: '60-65', label: 'SELECT study_user_stats.xp_total', run: (db, l) => { l.xp = db.xp; } },
-    // 71-82: already credited -> return 0. 87-93: UPDATE ... WHERE xp_awarded IS NULL; the
-    // number of updated rows is not checked, so a lost race still continues to the upsert.
     { at: '71-93', label: 'UPDATE exam_attempts SET xp_awarded WHERE xp_awarded IS NULL', run: (db, l) => { if (l.awarded != null) return 'exit'; if (db.awarded == null) db.awarded = EXAM_XP; } },
     { at: '98-107', label: 'UPSERT study_user_stats xp_total = (read xp_total) + exam xp', run: (db, l) => { db.xp = l.xp + EXAM_XP; db.examCredits++; } },
 ];
-// study-session-complete/index.ts
-const STUDY = [
+const LEGACY_STUDY = [
     { at: '199-204', label: 'SELECT study_guides.study_state (authoritative "before")', run: (db, l) => { l.before = db.guide; } },
     { at: '221-255', label: 'compute xp from before/after; UPDATE study_guides SET study_state = after', run: (db, l) => { l.earned = l.before === 'fresh' ? STUDY_XP : 0; db.guide = 'mastered'; } },
     { at: '357-361', label: 'SELECT study_user_stats.xp_total', run: (db, l) => { l.xp = db.xp; } },
     { at: '372-381', label: 'UPSERT study_user_stats xp_total = (read xp_total) + session xp', run: (db, l) => { db.xp = l.xp + l.earned; if (l.earned) db.studyCredits++; } },
 ];
-// Direct PostgREST writes a signed-in user may make on their own rows.
-// exam_attempts_update: FOR UPDATE USING (user_id = get_app_user_id()) with no column
-// restriction (migrations/20260316120000_study_dashboard_tables.sql:170-172); xp_awarded
-// was added in 20260611120000_exam_attempt_xp.sql with no grant/trigger protecting it.
-const TAMPER_EXAM = [{ at: 'RLS exam_attempts_update', label: 'PostgREST: UPDATE exam_attempts SET xp_awarded = NULL', run: (db) => { db.awarded = null; } }];
-// client/src/pages/GuideView.jsx:483 api.updateStudyGuide(id, { study_state }) (authApi.js:2517).
-const TAMPER_GUIDE = [{ at: 'GuideView.jsx:483 / authApi.js:2517', label: 'PostgREST: UPDATE study_guides SET study_state = <fresh>', run: (db) => { db.guide = 'fresh'; } }];
+// Direct PostgREST writes a signed-in user may attempt on their own rows. Since
+// 20261129130000 the exam guard trigger refuses xp_awarded changes; since 20261129160000
+// study_user_stats has no client write policy or grant. study_state stays client-writable.
+const TAMPER_EXAM = [{ at: 'RLS exam_attempts_update', label: LEGACY ? 'PostgREST: UPDATE exam_attempts SET xp_awarded = NULL' : 'PostgREST: UPDATE exam_attempts SET xp_awarded = NULL -> refused (guard trigger)', run: (db) => { if (LEGACY) db.awarded = null; } }];
+const TAMPER_GUIDE = [{ at: 'GuideView.jsx api.updateStudyGuide', label: 'PostgREST: UPDATE study_guides SET study_state = <fresh>', run: (db) => { db.guide = 'fresh'; } }];
+const TAMPER_STATS = [{ at: 'RLS study_user_stats_update', label: LEGACY ? 'PostgREST: UPDATE study_user_stats SET xp_total = 99999' : 'PostgREST: UPDATE study_user_stats SET xp_total -> refused (no grant)', run: (db) => { if (LEGACY) db.xp = 99999; } }];
+const E = LEGACY ? LEGACY_EXAM : EXAM;
+const S = LEGACY ? LEGACY_STUDY : STUDY;
 
 const SCENARIOS = [
-    { id: 'exam-duplicate-request', story: 'exam-complete is sent twice for one attempt (double submit / client retry) while a tutor session also finishes', actors: { E1: EXAM, E2: EXAM, S1: STUDY }, guide: 'fresh' },
-    { id: 'exam-single-request', story: 'one exam-complete call, one tutor session finishing at the same time, at most one killed request', actors: { E1: EXAM, S1: STUDY }, guide: 'fresh' },
-    { id: 'exam-replay-after-reset', story: 'user resets xp_awarded through PostgREST, then replays exam-complete', actors: { E1: EXAM, T: TAMPER_EXAM, E2: EXAM }, order: ['E1', 'T', 'E2'], guide: 'fresh' },
-    { id: 'tutor-duplicate-submit', story: 'study-session-complete is sent twice with the same "after" state', actors: { S1: STUDY, S2: STUDY }, guide: 'fresh' },
-    { id: 'tutor-replay-after-reset', story: 'user writes study_state back to fresh through PostgREST, then resubmits the same session', actors: { S1: STUDY, T: TAMPER_GUIDE, S2: STUDY }, order: ['S1', 'T', 'S2'], guide: 'fresh' },
+    { id: 'exam-duplicate-request', story: 'exam-complete is sent twice for one attempt (double submit / client retry) while a tutor session also finishes', actors: { E1: E, E2: E, S1: S }, guide: 'fresh' },
+    { id: 'exam-single-request', story: 'one exam-complete call, one tutor session finishing at the same time, at most one killed request', actors: { E1: E, S1: S }, guide: 'fresh' },
+    { id: 'exam-replay-after-reset', story: 'user resets xp_awarded through PostgREST, then replays exam-complete', actors: { E1: E, T: TAMPER_EXAM, E2: E }, order: ['E1', 'T', 'E2'], guide: 'fresh' },
+    { id: 'tutor-duplicate-submit', story: 'study-session-complete is sent twice with the same "after" state', actors: { S1: S, S2: S }, guide: 'fresh' },
+    { id: 'tutor-replay-after-reset', story: 'user writes study_state back to fresh through PostgREST, then resubmits the same session', actors: { S1: S, T: TAMPER_GUIDE, S2: S }, order: ['S1', 'T', 'S2'], guide: 'fresh' },
+    { id: 'stats-direct-write', story: 'user writes study_user_stats.xp_total through PostgREST', actors: { T: TAMPER_STATS }, guide: 'fresh' },
 ];
 
 const INVARIANTS = {
@@ -86,7 +107,7 @@ const INVARIANTS = {
 function explore(sc) {
     const names = Object.keys(sc.actors);
     const init = { pc: Object.fromEntries(names.map((n) => [n, 0])), local: Object.fromEntries(names.map((n) => [n, {}])), dead: [], kills: 1,
-        db: { xp: BASE_XP, awarded: null, guide: sc.guide, examCredits: 0, studyCredits: 0 } };
+        db: { xp: BASE_XP, awarded: null, guide: sc.guide, examCredits: 0, studyCredits: 0, ledger: [], outcomes: true } };
     const key = (s) => JSON.stringify(s);
     const seen = new Map([[key(init), { s: init, parent: null, label: null }]]);
     const queue = [init];
@@ -134,7 +155,7 @@ const found = violations.map((v) => `${v.id} | ${v.scenario}`).sort();
 const baseline = JSON.parse(readFileSync(path.join(HERE, 'baseline.json'), 'utf8')).knownViolations;
 const summary = {
     checker: 'verify-xp-awards',
-    model: 'supabase/functions/exam-complete/index.ts and study-session-complete/index.ts, one atomic step per SQL statement (modeled, cites lines); real levelFromXp',
+    model: `${LEGACY ? 'WHAT-IF (--legacy): pre-ledger ' : ''}supabase/functions/exam-complete/index.ts and study-session-complete/index.ts, one atomic step per SQL statement (modeled; award_xp as one atomic step); real levelFromXp`,
     bound: `${SCENARIOS.length} scenarios, 2-3 requests each, every interleaving, at most one request killed between statements`,
     statesExplored: states,
     invariants: Object.entries(INVARIANTS).map(([id, inv]) => ({ id, says: inv.says, holds: !found.some((k) => k.startsWith(id)) })),
@@ -144,4 +165,4 @@ const summary = {
 };
 if (process.argv.includes('--trace')) for (const v of violations) console.error(`\n${v.id} | ${v.scenario}: ${v.result}\n  ${v.trace.join('\n  ')}`);
 console.log(JSON.stringify(summary, null, 2));
-process.exit(summary.baseline.new.length ? 1 : summary.baseline.fixed.length ? 2 : 0);
+process.exit(LEGACY ? 0 : summary.baseline.new.length ? 1 : summary.baseline.fixed.length ? 2 : 0);

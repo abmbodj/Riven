@@ -2951,6 +2951,51 @@ export type Database = {
           },
         ]
       }
+      tutor_card_outcomes: {
+        Row: {
+          card_id: string
+          graded_at: string
+          guide_id: string
+          id: number
+          outcome: string
+          score: number
+          user_id: number
+        }
+        Insert: {
+          card_id: string
+          graded_at?: string
+          guide_id: string
+          id?: never
+          outcome: string
+          score: number
+          user_id: number
+        }
+        Update: {
+          card_id?: string
+          graded_at?: string
+          guide_id?: string
+          id?: never
+          outcome?: string
+          score?: number
+          user_id?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tutor_card_outcomes_guide_id_fkey"
+            columns: ["guide_id"]
+            isOneToOne: false
+            referencedRelation: "study_guides"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tutor_card_outcomes_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       user_blocks: {
         Row: {
           blocked_id: number
@@ -3357,6 +3402,41 @@ export type Database = {
           },
         ]
       }
+      xp_ledger: {
+        Row: {
+          created_at: string
+          id: number
+          source_id: string
+          source_type: string
+          user_id: number
+          xp: number
+        }
+        Insert: {
+          created_at?: string
+          id?: never
+          source_id: string
+          source_type: string
+          user_id: number
+          xp: number
+        }
+        Update: {
+          created_at?: string
+          id?: never
+          source_id?: string
+          source_type?: string
+          user_id?: number
+          xp?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "xp_ledger_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       youtube_transcripts: {
         Row: {
           fetched_at: string
@@ -3454,6 +3534,18 @@ export type Database = {
         Returns: {
           audio_expires_at: string
           note_revision: number
+        }[]
+      }
+      award_xp: {
+        Args: {
+          p_source_id: string
+          p_source_type: string
+          p_user_id: number
+          p_xp: number
+        }
+        Returns: {
+          awarded: number
+          xp_total: number
         }[]
       }
       block_user: { Args: { target_user_id: number }; Returns: Json }

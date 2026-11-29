@@ -9,8 +9,10 @@ import { scoreAttempt } from '../_shared/examScoringCore.mjs';
 
 // XP for an exam is recomputed server-side: the attempt's answers are re-scored against the
 // caller's own stored exam (examScoringCore), and the client's score/total are overwritten.
-// An attempt without such an exam earns nothing. Bounded per attempt, and idempotent via
-// the exam_attempts.xp_awarded guard column so replays and concurrent calls grant nothing.
+// An attempt without such an exam earns nothing. Bounded per attempt, and credited at most
+// once through award_xp (xp_ledger source 'exam_attempt'), which adds to xp_total in the same
+// statement, so replays, concurrent calls and a crash mid-way neither double-grant nor lose
+// XP. exam_attempts.xp_awarded is still written, for history and the UI.
 const MAX_EXAM_XP = 200;
 
 const toNumber = (value: unknown, fallback = 0) => {
@@ -59,27 +61,20 @@ serve(async (request) => {
       return jsonResponse({ error: 'Exam attempt not found' }, { status: 404 }, request);
     }
 
-    const { data: existingStats, error: statsError } = await admin
-      .from('study_user_stats')
-      .select('xp_total, level, sessions_completed, topics_mastered')
-      .eq('user_id', authUser.id)
-      .maybeSingle();
-    if (statsError) throw statsError;
-
-    const currentXp = toNumber(existingStats?.xp_total, 0);
-    const currentLevel = levelFromXp(currentXp);
-
-    // Already credited: idempotent no-op.
+    // Credited before the ledger existed (the migration also backfills these): no-op.
     if (attempt.xp_awarded != null) {
+      const { data: stats, error: statsError } = await admin
+        .from('study_user_stats')
+        .select('xp_total')
+        .eq('user_id', authUser.id)
+        .maybeSingle();
+      if (statsError) throw statsError;
+      const xpTotal = toNumber(stats?.xp_total, 0);
+      const level = levelFromXp(xpTotal);
       return jsonResponse({
         xpEarned: 0,
         alreadyAwarded: true,
-        stats: {
-          xpTotal: currentXp,
-          level: currentLevel,
-          previousLevel: currentLevel,
-          leveledUp: false,
-        },
+        stats: { xpTotal, level, previousLevel: level, leveledUp: false },
       }, { status: 200 }, request);
     }
 
@@ -96,47 +91,41 @@ serve(async (request) => {
     const { score, total } = scoreAttempt(exam?.questions ?? [], attempt.answers ?? []);
     const xpEarned = computeExamXp(score, total);
 
-    // Claim the attempt first (and store the server's score) so a replay or a concurrent
-    // call cannot double-grant: only the call whose update matched the row continues.
-    const { data: claimed, error: markError } = await admin
+    const { data: award, error: awardError } = await admin.rpc('award_xp', {
+      p_user_id: authUser.id,
+      p_source_type: 'exam_attempt',
+      p_source_id: attemptId,
+      p_xp: xpEarned,
+    });
+    if (awardError) throw awardError;
+    const awardRow = Array.isArray(award) ? award[0] : award;
+    const awarded = toNumber(awardRow?.awarded, 0);
+    const xpTotal = toNumber(awardRow?.xp_total, 0);
+    const alreadyAwarded = awarded === 0 && xpEarned > 0;
+
+    // History for the UI: the server's score, and the XP this attempt earned (first writer wins).
+    const { error: markError } = await admin
       .from('exam_attempts')
       .update({ xp_awarded: xpEarned, score, total })
       .eq('id', attemptId)
       .eq('user_id', authUser.id)
-      .is('xp_awarded', null)
-      .select('id');
+      .is('xp_awarded', null);
     if (markError) throw markError;
-    if (!claimed?.length) {
-      return jsonResponse({
-        xpEarned: 0,
-        alreadyAwarded: true,
-        stats: { xpTotal: currentXp, level: currentLevel, previousLevel: currentLevel, leveledUp: false },
-      }, { status: 200 }, request);
+
+    const level = levelFromXp(xpTotal);
+    const previousLevel = levelFromXp(xpTotal - awarded);
+    if (awarded > 0) {
+      const { error: levelError } = await admin
+        .from('study_user_stats')
+        .update({ level, last_study_at: new Date().toISOString() })
+        .eq('user_id', authUser.id);
+      if (levelError) throw levelError;
     }
 
-    const nextXpTotal = currentXp + xpEarned;
-    const nextLevel = levelFromXp(nextXpTotal);
-
-    const { error: upsertError } = await admin
-      .from('study_user_stats')
-      .upsert({
-        user_id: authUser.id,
-        xp_total: nextXpTotal,
-        level: nextLevel,
-        last_study_at: new Date().toISOString(),
-        sessions_completed: toNumber(existingStats?.sessions_completed, 0),
-        topics_mastered: toNumber(existingStats?.topics_mastered, 0),
-      }, { onConflict: 'user_id' });
-    if (upsertError) throw upsertError;
-
     return jsonResponse({
-      xpEarned,
-      stats: {
-        xpTotal: nextXpTotal,
-        level: nextLevel,
-        previousLevel: currentLevel,
-        leveledUp: nextLevel > currentLevel,
-      },
+      xpEarned: awarded,
+      ...(alreadyAwarded ? { alreadyAwarded: true } : {}),
+      stats: { xpTotal, level, previousLevel, leveledUp: level > previousLevel },
     }, { status: 200 }, request);
   } catch (error: unknown) {
     const requestError = normalizeRequestError(error);

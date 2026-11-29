@@ -45,12 +45,12 @@ states. For the replay-scheduler checkers (Stripe, groups), it counts complete s
 | # | Impact | Finding | Class | Checker key |
 |---|---|---|---|---|
 | 1 | Paying web user stays Free | Stripe event acknowledged but never applied | confirmed | `S3-*`, `S1 \| new-subscriber` — **fixed** (two-phase claim, `stripeEventClaimCore.mjs` + migration 20261129150000; `stripe-webhook` journey) |
-| 2 | Unlimited XP (breaks a security invariant) | Student resets `xp_awarded` / `study_state` via PostgREST and replays | model | `X1 \| exam-replay-after-reset` — **exam path fixed** (server scoring + trigger 20261129130000, `exam-xp-integrity`); `X1 \| tutor-replay-after-reset` open (design: docs/design/study-session-xp.md) |
+| 2 | Unlimited XP (breaks a security invariant) | Student resets `xp_awarded` / `study_state` via PostgREST and replays | model | `X1 \| exam-replay-after-reset` — **exam path fixed** (server scoring + trigger 20261129130000, `exam-xp-integrity`); `X1 \| tutor-replay-after-reset` **fixed** by the XP ledger (docs/design/study-session-xp.md, `tutor-xp-integrity`) |
 | 3 | UI stuck after notes are done | Note-enhancement rail stuck on the last active snapshot | model | `U1` — **fixed** (restore effect runs once per note; 22 → 0 re-queries per enhancement in `audio-to-notes`) |
 | 4 | Lifetime buyer ends Free | Late subscription checkout overwrites lifetime | confirmed | `S1`/`S2 \| upgrade-to-lifetime` — **fixed** (`preserveLifetime` atomic guard; `stripe-webhook` journey) |
 | 5 | Job never finishes | Lost dispatch, or killed non-lecture job, orphaned forever | model | `J5` |
 | 6 | 20+ min delay, audio transcribed twice | Early Deepgram callback overwritten | model | `J1`, `J2`, `J3` |
-| 7 | Double XP, lost XP | Duplicate exam-complete, read-modify-write of xp_total, crash between mark and credit | model | `X1 \| *-duplicate-*`, `X2`, `X3` |
+| 7 | Double XP, lost XP | Duplicate exam-complete, read-modify-write of xp_total, crash between mark and credit | model | `X1 \| *-duplicate-*`, `X2`, `X3` — **fixed** (`award_xp` ledger; `verify-xp-awards --legacy` shows the old behavior) |
 | 8 | Recording row says paused/recording after enhancement | Unordered fire-and-forget session updates; writers break the declared table | confirmed (R1 spec) / model (R2 races) | `R1`, `R2` |
 | 9 | Group with members but no admin; sole admin can never leave | Concurrent admin leave/remove; no promote endpoint | confirmed | `G1`, `G5` |
 | 10 | Failing job never expires | Reclaim renews `retry_until` and resets `attempt_count` | confirmed | `J4` |

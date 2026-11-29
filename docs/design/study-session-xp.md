@@ -1,7 +1,10 @@
 # Design: server-authoritative XP for tutor sessions
 
-Status: **proposal for review** (no code yet). Owner decision needed on the open questions
-at the end. Context: health audit #1 and docs/state-machines/findings.md #2 (tutor variant).
+Status: **implemented 2026-11-29** (approved as proposed; answers to the open questions at
+the end). Migration `20261129160000_xp_ledger_and_tutor_outcomes.sql`, `_shared/tutorXpCore.mjs`,
+`grade-tutor-answer`, `study-session-complete`, `exam-complete`, client
+`utils/tutorGradeQueue.ts`; journeys `tutor-xp-integrity` and `ai-tutor`; checker
+`verify-xp-awards`. Context: health audit #1 and docs/state-machines/findings.md #2 (tutor variant).
 
 ## Problem
 
@@ -136,3 +139,24 @@ records them server-side, so XP arrives late instead of never.
 3. **Offline XP:** award late on reconnect (proposed), or never for offline answers?
 4. **Rollout order:** acceptable that old iOS builds earn only the daily bonus until they
    update?
+
+## Decisions (2026-11-29)
+
+1. **XP amounts:** 20 XP the first time a card has a recorded `correct` outcome
+   (`tutor_card_mastered`, source `<guide>:<card>`); 10 XP once per guide per UTC day when an
+   outcome was recorded that day (`tutor_session_bonus`, source `<guide>:<yyyy-mm-dd>`),
+   +12 in cram mode.
+2. **Guide editing:** guarded for both UPDATE and INSERT: a client may not change
+   `guide_data`, nor insert a guide that carries one (a forged guide with trivial cards
+   would otherwise earn per-card XP). Edge functions (service role) are unaffected.
+3. **Offline XP:** awarded late. Offline-graded answers are queued on the device and
+   resubmitted on reconnect, on opening a guide, and before completing a session.
+4. **Rollout:** accepted; old builds earn only the daily bonus (their grades are not recorded).
+
+Also in this change (approved): `study_user_stats` is server-written only. Production let a
+signed-in student UPDATE/INSERT their own row and set `xp_total`/`level` directly. And
+`exam-complete` credits through `award_xp` (source `exam_attempt`); attempts credited before
+the ledger are backfilled into it without crediting again.
+
+Open: a client can still insert its own `mock_exams` row and earn exam XP on it (same shape
+as the forged-guide hole); not changed here.

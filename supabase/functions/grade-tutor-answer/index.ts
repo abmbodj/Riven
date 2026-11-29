@@ -6,6 +6,8 @@ import { getAiModelMap } from '../_shared/aiJobs.ts';
 import { resolveSupabaseUser } from '../_shared/auth.ts';
 import { getCorsHeaders, jsonResponse, normalizeRequestError } from '../_shared/http.ts';
 import { checkRateLimit } from '../_shared/rateLimit.ts';
+import { getSupabaseAdmin } from '../_shared/supabaseAdmin.ts';
+import { resolveTutorCardForGrading } from '../_shared/tutorXpCore.mjs';
 
 const ALLOWED_OUTCOMES = new Set(['correct', 'partial', 'incorrect', 'misconception']);
 
@@ -47,25 +49,53 @@ serve(async (request) => {
   try {
     const body = await request.json().catch(() => ({}));
     // Parallel: rate limit + auth (no quota consumed — grading is part of the tutor experience)
-    const [rl] = await Promise.all([
+    const [rl, authUser] = await Promise.all([
       checkRateLimit(request, 'grading'),
       resolveSupabaseUser(request),
     ]);
     if (rl) return rl;
 
-    const {
-      prompt: question,
-      targetAnswer,
-      studentAnswer,
-    } = body;
-    const requiredIdeas = asStringArray(body.requiredIdeas);
-    const optionalIdeas = asStringArray(body.optionalIdeas);
-    const misconceptions: Array<{ id?: string; description?: string }> = Array.isArray(body.misconceptions)
-      ? body.misconceptions
-      : [];
+    // Current clients send { guideId, cardId, studentAnswer }: grade against the caller's own
+    // stored card and record the outcome (the only input to tutor XP). Older clients send the
+    // card fields themselves; they are graded as before but nothing is recorded, so they
+    // cannot earn per-card XP (docs/design/study-session-xp.md).
+    const guideId = typeof body.guideId === 'string' ? body.guideId.trim() : '';
+    const cardId = typeof body.cardId === 'string' ? body.cardId.trim() : '';
+    const studentAnswer = body.studentAnswer;
+    let recordFor: { guideId: string; cardId: string } | null = null;
+    let card: {
+      prompt: string;
+      targetAnswer: string;
+      requiredIdeas: string[];
+      optionalIdeas: string[];
+      misconceptions: Array<{ id?: string; description?: string }>;
+    };
+
+    if (guideId && cardId) {
+      const { data: guide, error: guideError } = await getSupabaseAdmin()
+        .from('study_guides')
+        .select('guide_data')
+        .eq('id', guideId)
+        .eq('user_id', authUser.id)
+        .maybeSingle();
+      if (guideError) throw guideError;
+      const stored = guide ? resolveTutorCardForGrading(guide.guide_data, cardId) : null;
+      if (!stored) throw createHttpError('Study guide card not found', 404);
+      card = stored;
+      recordFor = { guideId, cardId };
+    } else {
+      card = {
+        prompt: body.prompt,
+        targetAnswer: body.targetAnswer,
+        requiredIdeas: asStringArray(body.requiredIdeas),
+        optionalIdeas: asStringArray(body.optionalIdeas),
+        misconceptions: Array.isArray(body.misconceptions) ? body.misconceptions : [],
+      };
+    }
+    const { prompt: question, targetAnswer, requiredIdeas, optionalIdeas, misconceptions } = card;
 
     if (!question || !studentAnswer) {
-      throw createHttpError('Missing required fields: prompt, studentAnswer', 400);
+      throw createHttpError('Missing required fields: guideId and cardId (or prompt), studentAnswer', 400);
     }
 
     if (typeof studentAnswer === 'string' && studentAnswer.length > 5000) {
@@ -157,6 +187,13 @@ Example:
       throw createHttpError('AI returned invalid grading result.', 500);
     }
     score = Math.min(1, Math.max(0, score));
+
+    if (recordFor) {
+      const { error: recordError } = await getSupabaseAdmin()
+        .from('tutor_card_outcomes')
+        .insert({ user_id: authUser.id, guide_id: recordFor.guideId, card_id: recordFor.cardId, outcome, score });
+      if (recordError) throw recordError;
+    }
 
     return jsonResponse({
       outcome,

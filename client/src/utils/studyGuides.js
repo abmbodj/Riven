@@ -1198,7 +1198,10 @@ export const gradeTutorCardResponseAsync = async (guideData, cardLike, answer, g
             .filter((rule) => (card.misconception_tags || []).includes(rule.id) || rule.concept_id === card.concept_id)
             .map((rule) => ({ id: rule.id, description: rule.correction || '' }));
 
+        // cardId (+ guideId, added by the caller) lets the server grade against the stored
+        // card and record the outcome for XP; the card fields remain for older servers.
         const llm = await raceWithTimeout(gradeFn({
+            cardId: card.id,
             prompt: card.prompt || '',
             targetAnswer: card.target_answer || '',
             requiredIdeas: card.required_idea_tags || [],
