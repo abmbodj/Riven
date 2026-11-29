@@ -460,7 +460,7 @@ export default function DeckLibrary() {
                             <div className="sticky top-0 right-0 left-0 glass-panel md:backdrop-blur-md z-10 px-8 py-4 flex items-center justify-between border-b border-[color-mix(in_srgb,var(--border-color)_30%,transparent)]">
                                 <div className="w-12 h-1.5 bg-claude-surface rounded-full absolute top-2 left-1/2 -translate-x-1/2" />
                                 <h2 className="font-serif text-2xl font-bold italic text-claude-text">Library Menu</h2>
-                                <button onClick={() => setIsMenuOpen(false)} className="p-3 -mr-3 text-claude-secondary hover:text-claude-accent tap-action">
+                                <button aria-label="Close menu" onClick={() => setIsMenuOpen(false)} className="p-3 -mr-3 text-claude-secondary hover:text-claude-accent tap-action">
                                     <X className="w-7 h-7" />
                                 </button>
                             </div>
@@ -541,6 +541,7 @@ export default function DeckLibrary() {
                                 />
                             </div>
                             <button
+                                aria-label="Close search"
                                 onClick={() => setIsSearchOpen(false)}
                                 className="p-3 bg-claude-bg/20 rounded-2xl text-claude-secondary hover:text-claude-accent transition-colors"
                             >
@@ -616,6 +617,7 @@ export default function DeckLibrary() {
                         </button>
                     )}
                     <button
+                        aria-label="Refresh library"
                         onClick={() => loadData(true)}
                         disabled={refreshing}
                         className="w-[3.25rem] h-[3.25rem] sm:w-[3.75rem] sm:h-[3.75rem] glass-panel rounded-xl sm:rounded-2xl text-claude-secondary hover:text-claude-accent transition-[transform,opacity,color,background-color,border-color,box-shadow] tap-action disabled:opacity-50 flex items-center justify-center transform-style-3d hover:-translate-y-1 hover:shadow-lg active:scale-95"
@@ -660,7 +662,7 @@ export default function DeckLibrary() {
                         <span className="text-[11px] font-serif italic text-claude-text">
                             {activeFolder ? (activeFolder === 'unfiled' ? 'Unfiled Decks' : folders.find(f => f.id === activeFolder)?.name) : tags.find(t => t.id === activeTag)?.name}
                         </span>
-                        <button onClick={() => { setActiveFolder(null); setActiveTag(null); }} className="text-claude-accent hover:text-claude-text transition-colors">
+                        <button aria-label="Clear filter" onClick={() => { setActiveFolder(null); setActiveTag(null); }} className="text-claude-accent hover:text-claude-text transition-colors">
                             <X className="w-4 h-4" />
                         </button>
                     </div>
@@ -775,7 +777,7 @@ export default function DeckLibrary() {
                         >
                             <div className="flex justify-between items-center mb-8">
                                 <h3 className="text-2xl font-serif italic font-bold text-claude-text">{editingFolder ? 'Edit Folder' : 'New Folder'}</h3>
-                                <button type="button" onClick={() => setShowFolderModal(false)} className="p-2 text-claude-secondary"><X className="w-6 h-6" /></button>
+                                <button type="button" aria-label="Close" onClick={() => setShowFolderModal(false)} className="p-2 text-claude-secondary"><X className="w-6 h-6" /></button>
                             </div>
                             <div className="space-y-6">
                                 <div>
@@ -791,7 +793,7 @@ export default function DeckLibrary() {
                                 </div>
                                 <div className="flex gap-2 mb-8 overflow-x-auto pb-2">
                                     {FOLDER_COLORS.map(color => (
-                                        <button key={color} type="button" onClick={() => setNewFolder({ ...newFolder, color })} className={`w-10 h-10 rounded-xl flex-shrink-0 transition-[transform,opacity,color,background-color,border-color,box-shadow] ${newFolder.color === color ? 'ring-2 ring-white ring-offset-4 ring-offset-claude-bg scale-110' : 'opacity-40'}`} style={{ backgroundColor: color }} />
+                                        <button key={color} type="button" aria-label={`Colour ${color}`} aria-pressed={newFolder.color === color} onClick={() => setNewFolder({ ...newFolder, color })} className={`w-10 h-10 rounded-xl flex-shrink-0 transition-[transform,opacity,color,background-color,border-color,box-shadow] ${newFolder.color === color ? 'ring-2 ring-white ring-offset-4 ring-offset-claude-bg scale-110' : 'opacity-40'}`} style={{ backgroundColor: color }} />
                                     ))}
                                 </div>
                                 <button type="submit" className="claude-button-primary w-full py-5 text-lg">Save Folder</button>
@@ -833,7 +835,7 @@ export default function DeckLibrary() {
                         >
                             <div className="flex justify-between items-center mb-8">
                                 <h3 className="text-2xl font-serif italic font-bold text-claude-text">Create Tag</h3>
-                                <button type="button" onClick={() => setShowTagModal(false)} className="p-2 text-claude-secondary"><X className="w-6 h-6" /></button>
+                                <button type="button" aria-label="Close" onClick={() => setShowTagModal(false)} className="p-2 text-claude-secondary"><X className="w-6 h-6" /></button>
                             </div>
                             <div className="space-y-6">
                                 <div>
@@ -848,7 +850,7 @@ export default function DeckLibrary() {
                                 </div>
                                 <div className="flex gap-2 mb-8 overflow-x-auto pb-2">
                                     {FOLDER_COLORS.map(color => (
-                                        <button key={color} type="button" onClick={() => setNewTag({ ...newTag, color })} className={`w-10 h-10 rounded-xl flex-shrink-0 transition-[transform,opacity,color,background-color,border-color,box-shadow] ${newTag.color === color ? 'ring-2 ring-white ring-offset-4 ring-offset-claude-bg scale-110' : 'opacity-40'}`} style={{ backgroundColor: color }} />
+                                        <button key={color} type="button" aria-label={`Colour ${color}`} aria-pressed={newTag.color === color} onClick={() => setNewTag({ ...newTag, color })} className={`w-10 h-10 rounded-xl flex-shrink-0 transition-[transform,opacity,color,background-color,border-color,box-shadow] ${newTag.color === color ? 'ring-2 ring-white ring-offset-4 ring-offset-claude-bg scale-110' : 'opacity-40'}`} style={{ backgroundColor: color }} />
                                     ))}
                                 </div>
                                 <button type="submit" className="claude-button-primary w-full py-5 text-lg">Save Tag</button>

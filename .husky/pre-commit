@@ -41,7 +41,7 @@ node client/scripts/check-new-ts-files.mjs --staged >/dev/null || { node client/
 client_files="$(printf '%s\n' "$staged" | grep -E '^client/.*\.(js|jsx|mjs|ts|tsx)$' | sed 's#^client/##')"
 if [ -n "$client_files" ]; then
   echo "🔎 ESLint (client)…"
-  (cd client && printf '%s\n' "$client_files" | xargs npx eslint --no-warn-ignored) || { echo "❌ Client lint failed."; exit 1; }
+  (cd client && printf '%s\n' "$client_files" | xargs npx eslint --no-warn-ignored --rule '{"riven/icon-button-label": "error"}') || { echo "❌ Client lint failed (files you touch must have no icon-only buttons without aria-label)."; exit 1; }
 fi
 
 server_files="$(printf '%s\n' "$staged" | grep -E '^server/.*\.js$' | sed 's#^server/##')"

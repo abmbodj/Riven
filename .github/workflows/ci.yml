@@ -55,6 +55,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           node scripts/check-new-ts-files.mjs --base "origin/${{ github.base_ref }}"
+      - name: Changed files have no unlabelled icon-only buttons
+        if: github.event_name == 'pull_request'
+        run: |
+          files=$(git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- 'src/**/*.jsx' 'src/**/*.tsx' | sed 's#^client/##')
+          if [ -n "$files" ]; then npx eslint --rule '{"riven/icon-button-label": "error"}' $files; fi
       - name: Unit tests
         run: npx vitest run
       - name: Build
