@@ -895,6 +895,18 @@ export default function NoteEditor() {
         return () => { cancelled = true; clearEnhancementPoll(); };
     }, [activeEnhancementJob, clearEnhancementPoll, maybeResolveSavingEnhancementJob, noteId, processTrackedEnhancementJob]);
 
+    // The restore effect must run once per note, not whenever the tracking callbacks get
+    // a new identity. They change on every job update (recorder.setProcessingState makes a
+    // new recorder object), and re-running the effect tore down tracking mid-enhancement:
+    // a job that completed in that gap was never re-tracked and the rail stayed stuck
+    // (docs/state-machines/findings.md #3, verify-note-enhancement U1/U3).
+    const trackEnhancementJobRef = useRef(trackEnhancementJob);
+    const stopEnhancementTrackingRef = useRef(stopEnhancementTracking);
+    useEffect(() => {
+        trackEnhancementJobRef.current = trackEnhancementJob;
+        stopEnhancementTrackingRef.current = stopEnhancementTracking;
+    }, [trackEnhancementJob, stopEnhancementTracking]);
+
     useEffect(() => {
         if (!noteId) return undefined;
 
@@ -913,7 +925,7 @@ export default function NoteEditor() {
                 if (cancelled) return;
 
                 if (job) {
-                    trackEnhancementJob(job.id, job);
+                    trackEnhancementJobRef.current(job.id, job);
                 }
             } catch (error) {
                 console.warn('[NoteEditor] Failed to restore enhancement job', error?.message || error);
@@ -924,9 +936,9 @@ export default function NoteEditor() {
 
         return () => {
             cancelled = true;
-            stopEnhancementTracking();
+            stopEnhancementTrackingRef.current();
         };
-    }, [noteId, stopEnhancementTracking, trackEnhancementJob]);
+    }, [noteId]);
 
     const saveNote = useCallback(async () => {
         if (!noteId && !isNew) return;

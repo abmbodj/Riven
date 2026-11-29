@@ -271,8 +271,11 @@ function explore(mode) {
 
 const args = process.argv.slice(2);
 const started = Date.now();
-const real = explore('real');
-const fixed = explore('stable-recorder');
+// NoteEditor.jsx now keeps the tracking callbacks in refs and runs the restore effect
+// once per note (findings #3), which is the 'stable-recorder' model. The old behavior
+// stays as a what-if so the regression it caused remains visible.
+const real = explore('stable-recorder');
+const fixed = explore('real');
 const baseline = JSON.parse(readFileSync(path.join(HERE, 'baseline.json'), 'utf8')).knownViolations;
 const found = real.violations.map((v) => v.id).sort();
 const summary = {
@@ -283,7 +286,7 @@ const summary = {
     invariants: Object.entries(INVARIANTS).map(([id, inv]) => ({ id, says: inv.says, holds: !found.includes(id) })),
     violations: real.violations,
     whatIf: {
-        variant: 'restore effect does not re-run when `recorder` identity changes (suggested fix)',
+        variant: 'pre-fix behavior: restore effect re-runs whenever `recorder` identity changes',
         statesExplored: fixed.states,
         violations: fixed.violations.map((v) => v.id),
     },

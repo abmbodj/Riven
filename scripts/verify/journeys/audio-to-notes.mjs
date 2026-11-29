@@ -43,10 +43,21 @@ export default async function ({ page, step, expect, signIn, sql, fakeCalls, dee
     expect(deepgramLive.results).toBeGreaterThan(0);
   });
 
+  // The editor's restore effect lists active enhancement jobs. It must run once per note,
+  // not after every job update (that churn caused the stuck progress rail, findings #3).
+  let restoreQueries = 0;
+  page.on('request', (req) => {
+    const url = decodeURIComponent(req.url());
+    if (req.method() === 'GET' && url.includes('/rest/v1/ai_jobs?') && url.includes('kind=eq.note_enhancement') && url.includes('status=in.')) restoreQueries += 1;
+  });
+
   await step('Enhance turns the recording into structured notes', async () => {
+    restoreQueries = 0;
     await page.getByRole('button', { name: 'Enhance' }).filter({ visible: true }).first().click();
     await expect.poll(async () => (await sql("select status from public.ai_jobs where kind = 'note_enhancement' order by created_at desc limit 1"))[0]?.status, { timeout: 120_000 }).toBe('completed');
     await expect(page.getByText(/ATP synthase uses the gradient to make ATP/).first()).toBeVisible({ timeout: 30_000 });
+    console.error(`[audio-to-notes] active-job restore queries during enhancement: ${restoreQueries}`);
+    expect(restoreQueries).toBeLessThanOrEqual(1);
   });
 
   await step('the note content was replaced by the enhanced document', async () => {

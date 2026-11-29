@@ -46,7 +46,7 @@ states. For the replay-scheduler checkers (Stripe, groups), it counts complete s
 |---|---|---|---|---|
 | 1 | Paying web user stays Free | Stripe event acknowledged but never applied | confirmed | `S3-*`, `S1 \| new-subscriber` |
 | 2 | Unlimited XP (breaks a security invariant) | Student resets `xp_awarded` / `study_state` via PostgREST and replays | model | `X1 \| exam-replay-after-reset`, `X1 \| tutor-replay-after-reset` |
-| 3 | UI stuck after notes are done | Note-enhancement rail stuck on the last active snapshot | model | `U1` |
+| 3 | UI stuck after notes are done | Note-enhancement rail stuck on the last active snapshot | model | `U1` — **fixed** (restore effect runs once per note; 22 → 0 re-queries per enhancement in `audio-to-notes`) |
 | 4 | Lifetime buyer ends Free | Late subscription checkout overwrites lifetime | confirmed | `S1`/`S2 \| upgrade-to-lifetime` |
 | 5 | Job never finishes | Lost dispatch, or killed non-lecture job, orphaned forever | model | `J5` |
 | 6 | 20+ min delay, audio transcribed twice | Early Deepgram callback overwritten | model | `J1`, `J2`, `J3` |
@@ -54,7 +54,7 @@ states. For the replay-scheduler checkers (Stripe, groups), it counts complete s
 | 8 | Recording row says paused/recording after enhancement | Unordered fire-and-forget session updates; writers break the declared table | confirmed (R1 spec) / model (R2 races) | `R1`, `R2` |
 | 9 | Group with members but no admin; sole admin can never leave | Concurrent admin leave/remove; no promote endpoint | confirmed | `G1`, `G5` |
 | 10 | Failing job never expires | Reclaim renews `retry_until` and resets `attempt_count` | confirmed | `J4` |
-| 11 | "Notes enhanced" toast shown twice | Re-tracking clears `locallyResolvedEnhancementJobsRef` | model | `U3` |
+| 11 | "Notes enhanced" toast shown twice | Re-tracking clears `locallyResolvedEnhancementJobsRef` | model | `U3` — **fixed** with #3 |
 | 12 | "Joined" a deleted group; 500 errors | Join races the last leave; double-tap join | confirmed | `G2`, `G3` |
 | 13 | Answer counted after the cram session ended | Check-then-upsert | confirmed | `G4` |
 | 14 | Progress briefly jumps back | No version check on job snapshots | model | `U4` |

@@ -1,8 +1,6 @@
 {
   "knownViolations": [
-    "U1-completed-job-eventually-shown",
-    "U3-single-success-toast",
     "U4-no-stale-snapshot"
   ],
-  "note": "Violations of the model at the sync commit in SKILL.md. Remove an entry only after the fix is merged and the checker reports it under baseline.fixed."
+  "note": "U1 and U3 fixed by the NoteEditor restore-effect change (findings #3). Remove an entry only after the fix is merged and the checker reports it under baseline.fixed."
 }
