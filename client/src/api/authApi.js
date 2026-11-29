@@ -1,5 +1,11 @@
 import { Capacitor } from '@capacitor/core';
 import { supabase } from '../lib/supabaseClient';
+import { throwPostgrestError as _sbThrow } from './core/postgrestError';
+import { safeFetchArray, safeFetchObject } from './core/safeFetch';
+
+// Domain modules split out of this file (RIV-025). Re-exported so existing imports
+// and vi.mock spreads of authApi keep working.
+export * from './moderationApi';
 import {
     forEachAuthStorage,
     getRivenTokenStorage,
@@ -606,30 +612,6 @@ const edgeFunctionFetch = async (functionName, { method = 'POST', body, query, s
 };
 
 
-// Helper for safe data fetching — returns defaults for network/server errors,
-// but re-throws auth errors (401/403) so session expiry is properly handled
-const safeFetchArray = async (promise) => {
-    try {
-        const data = await promise;
-        return Array.isArray(data) ? data : [];
-    } catch (err) {
-        if (err.status === 401 || err.status === 403) throw err;
-        console.error('[authApi] Fetch failed (returning []):', err.message || err);
-        return [];
-    }
-};
-
-const safeFetchObject = async (promise, defaultVal = {}) => {
-    try {
-        const data = await promise;
-        return data || defaultVal;
-    } catch (err) {
-        if (err.status === 401 || err.status === 403) throw err;
-        console.error('[authApi] Fetch failed (returning default):', err.message || err);
-        return defaultVal;
-    }
-};
-
 // ============ AUTH ENDPOINTS ============
 
 // Helper: create the app user row after a Supabase Auth signup/OAuth login.
@@ -1234,20 +1216,6 @@ export const deleteAccount = async (password) => {
 // RLS policies handle auth — see supabase/migrations/phase2_rls_policies.sql
 
 /** Throw in the same shape authFetch uses so callers don't break */
-const _sbThrow = (error) => {
-    const err = new Error(error.message || 'Supabase query failed');
-    err.code = error.code;
-    err.details = error.details;
-    err.hint = error.hint;
-    err.status = error.code === 'PGRST301'
-        ? 401
-        : error.code === '42501'
-            ? 403
-            : ['23505', '23514', '22P02'].includes(error.code)
-                ? 400
-                : 500;
-    throw err;
-};
 
 const isMissingClientMessageIdSchemaError = (error) => {
     if (!error) return false;
@@ -4445,12 +4413,6 @@ const getSupabaseSelfUserRow = async (verifiedAuthUserId = null) => {
     return data;
 };
 
-const mapBlockedUserRow = (row) => ({
-    id: row.id,
-    username: row.username,
-    avatar: row.avatar || null,
-    blocked_at: row.blocked_at || null,
-});
 
 // ============ PROFILE / STREAK / PET DATA ============
 
@@ -4624,39 +4586,7 @@ export const removeFriend = async (userId) => {
 };
 
 // ============ MODERATION (BLOCKS & REPORTS) ============
-export const blockUser = async (userId) => {
-    const { data, error } = await supabase.rpc('block_user', {
-        target_user_id: Number(userId),
-    });
-    if (error) _sbThrow(error);
-    return data || { message: 'User blocked successfully' };
-};
-
-export const unblockUser = async (userId) => {
-    const { data, error } = await supabase.rpc('unblock_user', {
-        target_user_id: Number(userId),
-    });
-    if (error) _sbThrow(error);
-    return data || { message: 'User unblocked successfully' };
-};
-
-export const getBlockedUsers = async () => safeFetchArray((async () => {
-    const { data, error } = await supabase.rpc('list_blocked_users');
-    if (error) _sbThrow(error);
-    return (data || []).map(mapBlockedUserRow);
-})());
-
-export const reportContent = async (reportData) => {
-    const { data, error } = await supabase.rpc('submit_report', {
-        target_user_id: reportData?.reportedUserId == null ? null : Number(reportData.reportedUserId),
-        report_content_type: reportData?.contentType ?? null,
-        report_content_id: reportData?.contentId ?? null,
-        report_reason: reportData?.reason ?? null,
-        report_details: reportData?.details ?? null,
-    });
-    if (error) _sbThrow(error);
-    return data || { message: 'Report submitted successfully. Our team will review it shortly.' };
-};
+// Moved to ./moderationApi.ts (RIV-025); re-exported below.
 
 // ============ DIRECT MESSAGES ============
 

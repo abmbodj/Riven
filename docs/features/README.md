@@ -48,6 +48,8 @@ the backend made) and `summary.json`. Details: [`.claude/skills/riven-verify/SKI
 
 `sign-in` covers email/password login and the account-to-auth link. `group-propose`
 covers creating a study group and proposing a session in the evening (audit #16).
+`moderation` blocks and unblocks a user. `stripe-webhook`, `exam-xp-integrity` and
+`rls-hardening` are security/billing regression journeys driven mostly through the API.
 
 ## What the stack fakes (and what it does not)
 
