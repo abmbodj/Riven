@@ -19,8 +19,8 @@ diff drove the baseline file; exact definitions (legacy policies, `handle_new_us
 `user_internal_id`, bucket settings) were then read with `pg_get_functiondef` /
 `pg_policies`. No row data was read, only counts.
 
-To regenerate: run the same query both sides and diff (the query lives in this file's
-history: commit that added it). Re-run after any dashboard change or `db push`.
+To regenerate: run `scripts/verify/db/catalog-fingerprint.sql` on both sides and diff the
+JSON by (kind, name). Re-run after any dashboard change or `db push`.
 
 ## What the baseline adds (production facts)
 
