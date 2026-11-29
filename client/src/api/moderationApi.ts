@@ -2,6 +2,7 @@
 import { supabase } from '../lib/supabaseClient';
 import { throwPostgrestError } from './core/postgrestError';
 import { safeFetchArray } from './core/safeFetch';
+import type { Json } from '../types/appDatabase';
 
 export type BlockedUser = {
   id: number;
@@ -10,9 +11,8 @@ export type BlockedUser = {
   blocked_at: string | null;
 };
 
-type BlockedUserRow = { id: number; username: string; avatar?: string | null; blocked_at?: string | null };
-
-export type ModerationResult = { message: string } & Record<string, unknown>;
+/** RPCs return JSON from the database, or this default message when they return none. */
+export type ModerationResult = Json;
 
 export type ReportInput = {
   reportedUserId?: number | string | null;
@@ -21,6 +21,8 @@ export type ReportInput = {
   reason?: string | null;
   details?: string | null;
 };
+
+type BlockedUserRow = { id: number; username: string; avatar: string | null; blocked_at: string | null };
 
 const mapBlockedUserRow = (row: BlockedUserRow): BlockedUser => ({
   id: row.id,
@@ -48,7 +50,7 @@ export const unblockUser = async (userId: number | string): Promise<ModerationRe
 export const getBlockedUsers = async (): Promise<BlockedUser[]> => safeFetchArray<BlockedUser>((async () => {
   const { data, error } = await supabase.rpc('list_blocked_users');
   if (error) throwPostgrestError(error);
-  return ((data || []) as BlockedUserRow[]).map(mapBlockedUserRow);
+  return (data || []).map(mapBlockedUserRow);
 })());
 
 export const reportContent = async (reportData?: ReportInput | null): Promise<ModerationResult> => {
