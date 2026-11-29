@@ -20,19 +20,8 @@ a TLS-intercepting proxy, open-file hard limit 20000).
 | 12 | Concurrent first requests to one function | Second request saw another module's handler (`did not call Deno.serve`) | Serialized imports, one load promise per function |
 | 13 | Asserting a study session after `page.goto` away | Study mode saves on unmount; a hard reload never saves | Leave through the app's **Back to Deck** link |
 
-## Schema drift found while rebuilding locally
+## Schema drift
 
-Production differs from what the repo can build. The local stack patches these in
-`scripts/verify/db/10-baseline-gaps.sql` (local only, never a migration):
-
-- `users.supabase_auth_id` exists in production but in neither `initDb` nor a migration
-  (`get_app_user_id()` depends on it).
-- `users.password` must be nullable in production (sign-up inserts none); `initDb` says
-  `NOT NULL`.
-- `public.user_internal_id()` exists only in production (a migration alters it; nothing
-  calls it).
-- Storage buckets `avatars` and `group-files` are used by the app but created by no
-  migration.
-
-A `supabase db dump --schema public` from production would replace this guesswork with a
-real baseline; it needs project credentials.
+Superseded by `docs/verification/schema-drift.md`, built from read-only catalog queries
+against production on 2026-11-29. One earlier guess here was wrong: production's
+`users.password` is NOT NULL; the `handle_new_user` signup trigger fills a placeholder.
