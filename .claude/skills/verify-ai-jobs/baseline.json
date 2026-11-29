@@ -1,0 +1,11 @@
+{
+  "knownViolations": [
+    "J1-single-owner | lecture-enhancement",
+    "J2-terminal-is-final | lecture-enhancement",
+    "J3-transcript-never-discarded | lecture-enhancement",
+    "J4-retry-window-bounded | lecture-enhancement",
+    "J5-no-orphaned-job | deck-generation",
+    "J5-no-orphaned-job | lecture-enhancement"
+  ],
+  "note": "Violations of the ai_jobs lifecycle model at the sync commit in SKILL.md. Remove an entry only after the fix is merged and the checker lists it under baseline.fixed."
+}
