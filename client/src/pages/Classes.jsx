@@ -779,7 +779,7 @@ export default function Classes() {
                                                                         <Upload className="w-4 h-4" />
                                                                         <span className="font-mono text-xs uppercase tracking-widest font-bold">Upload Syllabus</span>
                                                                     </div>
-                                                                    <input type="file" className="hidden" accept="image/*,application/pdf,line/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={handleFileChange} />
+                                                                    <input type="file" className="hidden" accept="image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={handleFileChange} />
                                                                 </label>
                                                             </div>
                                                         )}

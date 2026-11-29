@@ -13,8 +13,7 @@ export default async function ({ page, step, expect, signIn, sql, fakeCalls }) {
   let examId;
   await step('open the generate dialog on Mock Exams', async () => {
     await page.goto('/exams');
-    // The generate button is icon-only (no accessible name); it is the sparkles button.
-    await page.locator('button:has(svg.lucide-sparkles)').filter({ visible: true }).last().click();
+    await page.getByRole('button', { name: 'Generate mock exam' }).filter({ visible: true }).first().click();
     await expect(page.getByPlaceholder('Practice Mock Exam')).toBeVisible();
   });
 

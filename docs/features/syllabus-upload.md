@@ -27,6 +27,4 @@ professor/room, meeting days `[1, 3]` and both assignments.
 
 ## Gotchas
 
-- The file input's `accept` list contains `line/msword` (typo for `application/msword`);
-  see the audit.
 - `newbie` is redirected to onboarding; use an onboarded account.

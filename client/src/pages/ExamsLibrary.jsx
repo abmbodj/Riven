@@ -583,6 +583,7 @@ export default function ExamsLibrary() {
                     ))}
                     <button
                         onClick={() => openGenerateModal()}
+                        aria-label="Generate mock exam"
                         className="w-[3.25rem] h-[3.25rem] sm:w-[3.75rem] sm:h-[3.75rem] bg-claude-accent border border-claude-border/20 shadow-botanical-glow text-white rounded-xl sm:rounded-2xl hover:brightness-110 transition-[transform,opacity,color,background-color,border-color,box-shadow] tap-action flex items-center justify-center hover:-translate-y-1 hover:shadow-lg active:scale-95"
                     >
                         <Sparkles className="w-6 h-6 sm:w-7 sm:h-7" />

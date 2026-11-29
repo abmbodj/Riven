@@ -23,7 +23,11 @@ export default async function ({ page, step, expect, signIn, sql, fakeCalls }) {
   });
 
   await step('upload the syllabus and process it', async () => {
-    await page.locator('input[type="file"]').filter({ has: page.locator(':scope') }).first().setInputFiles(SYLLABUS);
+    const picker = page.locator('input[type="file"]').first();
+    // The picker must offer PDF, Word (.doc and .docx), images and text.
+    const accept = (await picker.getAttribute('accept')).split(',');
+    expect(accept).toEqual(expect.arrayContaining(['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain']));
+    await picker.setInputFiles(SYLLABUS);
     await page.getByRole('button', { name: /Process Syllabus/ }).click();
     await expect(page.getByPlaceholder('e.g. CS 101')).toHaveValue('BIO 101 Cell Biology', { timeout: 60_000 });
     expect(fakeCalls().filter((c) => c.route === 'openai.chat:class.syllabus').length).toBe(1);
