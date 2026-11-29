@@ -2,16 +2,45 @@ import { Capacitor } from '@capacitor/core';
 import { supabase } from '../lib/supabaseClient';
 import { throwPostgrestError as _sbThrow } from './core/postgrestError';
 import { safeFetchArray, safeFetchObject } from './core/safeFetch';
+import {
+    applyAuthPersistenceOption,
+    authFetch,
+    buildAuthRedirectUrl,
+    cacheGoogleOAuthBridgeTokenFromSession,
+    canAttemptSupabaseSessionBridge,
+    clearGoogleOAuthBridgeToken,
+    EDGE_FUNCTION_AUTH_HEADER,
+    edgeFunctionFetch,
+    forceReauth,
+    getActiveSupabaseSession,
+    getApiBase,
+    getSupabaseAnonKey,
+    getSupabaseUrl,
+    getToken,
+    hydrateSupabaseSessionFromBridge,
+    isGoogleOAuthSession,
+    isLegacyAuthBridgeEnabled,
+    isLegacyTokenHash,
+    readCachedAppUserId,
+    resolveEdgeFunctionToken,
+    rememberAppUserId,
+    setToken,
+    shouldForceReauthFromEdgeError,
+    shouldPreserveSessionOnBridgeFailure,
+    AUTH_SESSION_EXPIRED_CODE,
+} from './core/session';
+export {
+    AUTH_SESSION_EXPIRED_CODE,
+    AUTH_SESSION_EXPIRED_EVENT,
+    getToken,
+    primeEdgeFunctionAuth,
+    setToken,
+} from './core/session';
 
 // Domain modules split out of this file (RIV-025). Re-exported so existing imports
 // and vi.mock spreads of authApi keep working.
 export * from './moderationApi';
-import {
-    forEachAuthStorage,
-    getRivenTokenStorage,
-    getSafeStorage,
-    setAuthPersistenceMode,
-} from '../lib/authPersistence';
+import { getSafeStorage } from '../lib/authPersistence';
 import {
     DEPRECATED_DEFAULT_THEME_NAMES,
     DEFAULT_THEME_REPLACEMENTS,
@@ -37,56 +66,6 @@ import {
     normalizePushPreferences,
 } from './authApiHelpers.js';
 
-// Authentication API - communicates with server for cross-device sync
-// Set VITE_API_URL for the legacy Express server (used only for login/register/2FA bridges)
-const normalizeApiBase = (apiBase) => {
-    const normalized = String(apiBase || '').trim();
-    if (!normalized) return normalized;
-
-    if (/^https?:\/\//i.test(normalized)) {
-        try {
-            const url = new URL(normalized);
-            const pathname = url.pathname.replace(/\/+$/, '');
-            url.pathname = pathname || '/api';
-            return `${url.origin}${url.pathname}${url.search}${url.hash}`;
-        } catch {
-            return normalized.replace(/\/+$/, '');
-        }
-    }
-
-    return normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
-};
-
-const resolveApiBase = () => {
-    let apiBase = import.meta.env.VITE_API_URL;
-
-    if (!apiBase) {
-        if (Capacitor.isNativePlatform()) {
-            // On iOS Simulator, localhost correctly resolves to the Mac's host IP for servers.
-            // For physical devices, VITE_API_URL must be explicitly set to the Mac's local network IP.
-            apiBase = 'http://localhost:3000/api';
-        } else {
-            apiBase = '/api';
-        }
-    }
-
-    return normalizeApiBase(apiBase);
-};
-
-const getApiBase = () => resolveApiBase();
-
-
-
-// SECURITY NOTE: Storing JWTs client-side is an XSS risk. We prefer httpOnly
-// cookies (set by the server), but Capacitor/iOS PWA environments have broken
-// cookie jars so we fall back to in-memory + Web Storage. The mobile
-// keep-signed-in option chooses durable vs session-only storage explicitly.
-const TOKEN_KEY = 'riven_auth_token';
-const GOOGLE_OAUTH_BRIDGE_TOKEN_KEY = 'riven_google_oauth_bridge_token';
-export const AUTH_SESSION_EXPIRED_CODE = 'AUTH_SESSION_EXPIRED';
-export const AUTH_SESSION_EXPIRED_EVENT = 'riven-auth-session-expired';
-const csrfTokenCache = new Map();
-const EDGE_FUNCTION_AUTH_HEADER = 'x-supabase-auth';
 const WEEKLY_SUMMARY_STORAGE_PREFIX = 'riven:weekly-summary';
 const WEEKLY_SUMMARY_TTL_MS = 15 * 60 * 1000;
 const getWeeklySummaryStorageKey = (timeZone = 'UTC') => `${WEEKLY_SUMMARY_STORAGE_PREFIX}:${timeZone}`;
@@ -133,484 +112,6 @@ const writeWeeklySummaryCache = (timeZone, value) => {
         value,
     }));
 };
-
-export const getToken = () => getRivenTokenStorage().getItem(TOKEN_KEY);
-let cachedAppUserId = null;
-let cachedAuthToken = null;
-
-const applyAuthPersistenceOption = (options = {}) => {
-    if (typeof options?.keepSignedIn === 'boolean') {
-        setAuthPersistenceMode(options.keepSignedIn);
-    }
-};
-
-export const setToken = (token) => {
-    const normalizedToken = token || null;
-
-    if (normalizedToken) {
-        getRivenTokenStorage().setItem(TOKEN_KEY, normalizedToken);
-    } else {
-        forEachAuthStorage((storage) => {
-            storage.removeItem(TOKEN_KEY);
-            storage.removeItem(GOOGLE_OAUTH_BRIDGE_TOKEN_KEY);
-        });
-    }
-
-    if (normalizedToken !== cachedAuthToken) {
-        cachedAppUserId = null;
-        cachedAuthToken = normalizedToken;
-    }
-};
-
-const cacheGoogleOAuthBridgeToken = (token) => {
-    const normalizedToken = typeof token === 'string' ? token.trim() : '';
-    if (!normalizedToken) return null;
-    getRivenTokenStorage().setItem(GOOGLE_OAUTH_BRIDGE_TOKEN_KEY, normalizedToken);
-    return normalizedToken;
-};
-
-const clearGoogleOAuthBridgeToken = () => {
-    forEachAuthStorage((storage) => {
-        storage.removeItem(GOOGLE_OAUTH_BRIDGE_TOKEN_KEY);
-    });
-};
-
-
-const shouldForceReauthFromEdgeError = (status, message) => {
-    if (status !== 401) return false;
-    const normalized = String(message || '').toLowerCase();
-    return normalized.includes('invalid jwt')
-        || normalized.includes('invalid token')
-        || normalized.includes('unauthorized')
-        || normalized.includes('missing bearer');
-};
-
-const shouldPreserveSessionOnBridgeFailure = (error) => {
-    const status = Number(error?.status);
-    if (status && status !== 401 && status !== 403) {
-        return true;
-    }
-
-    const normalized = String(error?.message || '').toLowerCase();
-    return normalized.includes('invalid response')
-        || normalized.includes('failed to fetch')
-        || normalized.includes('load failed')
-        || normalized.includes('networkerror');
-};
-
-const emitAuthSessionExpired = () => {
-    if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent(AUTH_SESSION_EXPIRED_EVENT));
-    }
-};
-
-const forceReauth = async () => {
-    if (typeof supabase?.auth?.signOut === 'function') {
-        await supabase.auth.signOut().catch(() => {});
-    }
-    setToken(null);
-    emitAuthSessionExpired();
-};
-
-function getCsrfToken() {
-    const match = document.cookie.match(/(?:^|;\s*)riven_csrf=([^;]+)/);
-    return match ? match[1] : '';
-}
-
-const getApiOrigin = () => {
-    if (typeof window === 'undefined') return null;
-
-    try {
-        return new URL(getApiBase(), window.location.origin).origin;
-    } catch {
-        return null;
-    }
-};
-
-const getCsrfCacheKey = () => getApiOrigin() || getApiBase();
-
-const isCrossOriginApiBase = () => (
-    typeof window !== 'undefined'
-    && Boolean(getApiOrigin())
-    && getApiOrigin() !== window.location.origin
-);
-
-const clearCachedCsrfToken = () => {
-    const cacheKey = getCsrfCacheKey();
-    if (cacheKey) {
-        csrfTokenCache.delete(cacheKey);
-    }
-};
-
-const cacheCsrfToken = (token) => {
-    const normalizedToken = typeof token === 'string' ? token.trim() : '';
-    if (!normalizedToken) return '';
-
-    const cacheKey = getCsrfCacheKey();
-    if (cacheKey) {
-        csrfTokenCache.set(cacheKey, normalizedToken);
-    }
-
-    return normalizedToken;
-};
-
-const getCachedCsrfToken = () => {
-    const cacheKey = getCsrfCacheKey();
-    if (!cacheKey) return '';
-    return csrfTokenCache.get(cacheKey) || '';
-};
-
-const extractCsrfToken = async (response) => {
-    const contentType = response.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-        return '';
-    }
-
-    const text = await response.text().catch(() => '');
-    if (!text) {
-        return '';
-    }
-
-    try {
-        const data = JSON.parse(text);
-        return typeof data?.csrfToken === 'string' ? data.csrfToken : '';
-    } catch {
-        return '';
-    }
-};
-
-const primeCsrfToken = async () => {
-    const cachedToken = getCachedCsrfToken();
-    if (cachedToken) {
-        return cachedToken;
-    }
-
-    if (!isCrossOriginApiBase()) {
-        const sameOriginCookieToken = getCsrfToken();
-        if (sameOriginCookieToken) {
-            return cacheCsrfToken(sameOriginCookieToken);
-        }
-    }
-
-    const response = await fetch(`${getApiBase()}/csrf`, {
-        credentials: 'include',
-    }).catch(() => null);
-
-    if (!response) {
-        return '';
-    }
-
-    const responseToken = await extractCsrfToken(response);
-    if (responseToken) {
-        return cacheCsrfToken(responseToken);
-    }
-
-    if (!isCrossOriginApiBase()) {
-        const refreshedCookieToken = getCsrfToken();
-        if (refreshedCookieToken) {
-            return cacheCsrfToken(refreshedCookieToken);
-        }
-    }
-
-    return '';
-};
-
-// Fetch wrapper with dual auth (Cookie + Header)
-const authFetch = async (endpoint, options = {}) => {
-    const method = (options.method || 'GET').toUpperCase();
-    const requiresCsrf = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
-
-    const executeRequest = async ({ allowCsrfRetry = true } = {}) => {
-        const token = getToken();
-        const headers = {
-            'Content-Type': 'application/json',
-            ...options.headers,
-        };
-
-        if (token && token !== 'logged_in') {
-            headers.Authorization = `Bearer ${token}`;
-        }
-
-        if (requiresCsrf) {
-            const csrfToken = await primeCsrfToken();
-            if (csrfToken) {
-                headers['x-csrf-token'] = csrfToken;
-            }
-        }
-
-        try {
-            const response = await fetch(`${getApiBase()}${endpoint}`, {
-                ...options,
-                headers,
-                credentials: 'include',
-                signal: options.signal || AbortSignal.timeout(10000),
-            });
-
-            // Handle empty or non-JSON responses
-            const contentType = response.headers.get('content-type');
-            let data = {};
-
-            if (contentType && contentType.includes('application/json')) {
-                const text = await response.text();
-                data = text ? JSON.parse(text) : {};
-            }
-
-            if (!response.ok) {
-                if (allowCsrfRetry && requiresCsrf && response.status === 403 && data?.error === 'CSRF token mismatch') {
-                    clearCachedCsrfToken();
-                    await primeCsrfToken().catch(() => '');
-                    return executeRequest({ allowCsrfRetry: false });
-                }
-
-                console.error(`[authApi] Error ${endpoint}:`, data);
-                const error = new Error(data.error || data.message || `Request failed (${response.status})`);
-                error.status = response.status;
-                error.code = data.code;
-                error.body = data;
-                throw error;
-            }
-
-            return data;
-        } catch (error) {
-            if (error.name === 'SyntaxError') {
-                console.error('[authApi] JSON Parse Error:', error);
-                throw new Error('Server returned an invalid response');
-            }
-            throw error;
-        }
-    };
-
-    return executeRequest();
-};
-
-const getSupabaseUrl = () => (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/$/, '');
-const getSupabaseAnonKey = () => import.meta.env.VITE_SUPABASE_ANON_KEY || '';
-const isLegacyAuthBridgeEnabled = () => (
-    import.meta.env.VITE_ENABLE_LEGACY_AUTH_BRIDGE === 'true'
-    || Boolean(import.meta.env.VITE_API_URL)
-);
-const hasLegacyAuthCookie = () => (
-    typeof document !== 'undefined'
-    && /(?:^|;\s*)token=/.test(document.cookie || '')
-);
-const canAttemptSupabaseSessionBridge = () => (
-    isLegacyAuthBridgeEnabled()
-    && (Boolean(getToken()) || hasLegacyAuthCookie())
-);
-
-const hydrateSupabaseSessionFromBridge = async () => {
-    if (!canAttemptSupabaseSessionBridge()) {
-        return null;
-    }
-
-    const bridgeData = await authFetch('/auth/supabase-token', { method: 'POST' });
-    const accessToken = bridgeData?.access_token || null;
-    const refreshToken = bridgeData?.refresh_token || null;
-
-    if (!accessToken) {
-        return null;
-    }
-
-    if (typeof supabase?.auth?.setSession === 'function' && refreshToken) {
-        const { data, error } = await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-        });
-        if (error) throw error;
-
-        const session = data?.session || null;
-        if (session?.access_token) {
-            setToken(session.access_token);
-            return session;
-        }
-    }
-
-    setToken(accessToken);
-    return {
-        access_token: accessToken,
-        refresh_token: refreshToken,
-    };
-};
-
-
-
-const getActiveSupabaseSession = async () => {
-    const { data: { session }, error } = await supabase.auth.getSession();
-    if (error) throw error;
-    return session?.access_token ? session : null;
-};
-
-const getSessionProvider = (session) => (
-    session?.user?.app_metadata?.provider
-    || session?.user?.identities?.[0]?.provider
-    || null
-);
-
-const isGoogleOAuthSession = (session) => getSessionProvider(session) === 'google';
-
-const cacheGoogleOAuthBridgeTokenFromSession = (session) => {
-    if (!isGoogleOAuthSession(session)) {
-        return null;
-    }
-
-    return cacheGoogleOAuthBridgeToken(session?.provider_token);
-};
-
-const buildAuthRedirectUrl = (path = '') => {
-    const origin = globalThis?.location?.origin;
-    if (!origin || origin === 'null') return undefined;
-    return `${origin.replace(/\/$/, '')}${path}`;
-};
-
-const isLegacyTokenHash = (token) => typeof token === 'string' && /^[a-f0-9]{64}$/i.test(token);
-
-// Shared token resolution for edge function calls.
-// Uses the Supabase client's own session — the same token that PostgREST uses successfully.
-// No client-side JWT validation; the Supabase gateway validates server-side.
-const resolveEdgeFunctionToken = async (_supabaseUrl, { skipForceReauth = false } = {}) => {
-    const cachedToken = getToken();
-    if (isSupabaseAccessToken(cachedToken) && !isJwtExpired(cachedToken)) {
-        return cachedToken;
-    }
-
-    if (cachedToken && !isSupabaseAccessToken(cachedToken) && canAttemptSupabaseSessionBridge()) {
-        try {
-            const bridgedSession = await hydrateSupabaseSessionFromBridge();
-            if (bridgedSession?.access_token) {
-                return bridgedSession.access_token;
-            }
-
-            const error = new Error('The legacy auth bridge did not return a Supabase session.');
-            error.status = 503;
-            throw error;
-        } catch (bridgeError) {
-            if (Number(bridgeError?.status) !== 401 && Number(bridgeError?.status) !== 403) {
-                throw bridgeError;
-            }
-
-            if (!skipForceReauth) {
-                await forceReauth();
-                const error = new Error('Session expired. Please sign in again.');
-                error.code = AUTH_SESSION_EXPIRED_CODE;
-                error.status = 401;
-                throw error;
-            }
-
-            return null;
-        }
-    }
-
-    const accessToken = await refreshSupabaseToken().catch(() => null);
-    if (accessToken) {
-        return accessToken;
-    }
-
-    if (!skipForceReauth) {
-        setToken(null);
-        await forceReauth();
-        const error = new Error('Session expired. Please sign in again.');
-        error.code = AUTH_SESSION_EXPIRED_CODE;
-        error.status = 401;
-        throw error;
-    }
-
-    return null;
-};
-
-export const primeEdgeFunctionAuth = async () => {
-    const supabaseUrl = getSupabaseUrl();
-    return resolveEdgeFunctionToken(supabaseUrl);
-};
-
-const fetchEdgeFunctionWithQuery = async (functionName, { method = 'GET', body, query, skipForceReauth = false } = {}) => {
-    const supabaseUrl = getSupabaseUrl();
-    const anonKey = getSupabaseAnonKey();
-    const accessToken = await resolveEdgeFunctionToken(supabaseUrl, { skipForceReauth });
-    const url = new URL(`${supabaseUrl}/functions/v1/${functionName}`);
-
-    Object.entries(query || {}).forEach(([key, value]) => {
-        if (value !== undefined && value !== null && value !== '') {
-            url.searchParams.set(key, String(value));
-        }
-    });
-
-    const headers = {
-        apikey: anonKey,
-    };
-
-    if (accessToken) {
-        headers.Authorization = `Bearer ${accessToken}`;
-        headers[EDGE_FUNCTION_AUTH_HEADER] = accessToken;
-    }
-
-    if (method !== 'GET' && method !== 'HEAD' && body !== undefined) {
-        headers['Content-Type'] = 'application/json';
-    }
-
-    const response = await fetch(url.toString(), {
-        method,
-        headers,
-        body: method !== 'GET' && method !== 'HEAD' && body !== undefined
-            ? JSON.stringify(body)
-            : undefined,
-    });
-
-    const contentType = response.headers.get('content-type') || '';
-    let responseBody = {};
-
-    if (contentType.includes('application/json')) {
-        const text = await response.text().catch(() => '');
-        responseBody = text ? JSON.parse(text) : {};
-    } else {
-        const text = await response.text().catch(() => '');
-        responseBody = text ? { message: text } : {};
-    }
-
-    if (!response.ok) {
-        const message = responseBody.error || responseBody.message || 'Edge function request failed';
-        const err = new Error(message);
-        err.status = response.status;
-        err.code = responseBody.code;
-        err.body = responseBody;
-
-        if (!skipForceReauth && shouldForceReauthFromEdgeError(response.status, message)) {
-            let bridgeAttemptFailed = false;
-            const bridgedSession = await hydrateSupabaseSessionFromBridge().catch((bridgeError) => {
-                if (shouldPreserveSessionOnBridgeFailure(bridgeError)) {
-                    console.warn('[authApi] Supabase auth bridge unavailable; preserving current session state.', bridgeError);
-                    return null;
-                }
-                bridgeAttemptFailed = true;
-                return null;
-            });
-            if (bridgedSession?.access_token) {
-                return fetchEdgeFunctionWithQuery(functionName, {
-                    method,
-                    body,
-                    query,
-                    skipForceReauth: true,
-                });
-            }
-
-            if (canAttemptSupabaseSessionBridge() && !bridgeAttemptFailed) {
-                throw err;
-            }
-
-            await forceReauth();
-            err.code = AUTH_SESSION_EXPIRED_CODE;
-            err.message = 'Session expired. Please sign in again.';
-        }
-
-        throw err;
-    }
-
-    return responseBody;
-};
-
-const edgeFunctionFetch = async (functionName, { method = 'POST', body, query, skipForceReauth = false } = {}) => {
-    return fetchEdgeFunctionWithQuery(functionName, { method, body, query, skipForceReauth });
-};
-
 
 // ============ AUTH ENDPOINTS ============
 
@@ -1058,8 +559,7 @@ export const restoreSessionUser = async () => {
             user = result.user;
         }
         if (user?.id) {
-            cachedAppUserId = user.id;
-            cachedAuthToken = verified.session.access_token;
+            rememberAppUserId(verified.session.access_token, user.id);
         }
 
         const currentAal = verified.claims.aal || 'aal1';
@@ -1124,60 +624,6 @@ const resolveCurrentUser = async (currentUserOverride = null) => {
 
 // Refresh the stored token from the active Supabase session.
 // Call this on app startup to ensure the token is up to date.
-const refreshSupabaseToken = async () => {
-    const { data: { session } } = await supabase.auth.getSession();
-    let accessToken = session?.access_token;
-    if (!accessToken) {
-        clearGoogleOAuthBridgeToken();
-        const bridgedSession = await hydrateSupabaseSessionFromBridge().catch(() => null);
-        return bridgedSession?.access_token || null;
-    }
-
-    cacheGoogleOAuthBridgeTokenFromSession(session);
-
-    // If the cached access_token is expired or malformed, try refreshing
-    // using the refresh_token instead of destroying the entire session.
-    if (!isSupabaseAccessToken(accessToken) || isJwtExpired(accessToken)) {
-        const { data: refreshed } = await supabase.auth.refreshSession()
-            .catch(() => ({ data: {} }));
-
-        if (refreshed?.session?.access_token
-            && isSupabaseAccessToken(refreshed.session.access_token)
-            && !isJwtExpired(refreshed.session.access_token)) {
-            cacheGoogleOAuthBridgeTokenFromSession(refreshed.session);
-            setToken(refreshed.session.access_token);
-            return refreshed.session.access_token;
-        }
-
-        const bridgedSession = await hydrateSupabaseSessionFromBridge().catch(() => null);
-        if (bridgedSession?.access_token) {
-            return bridgedSession.access_token;
-        }
-
-        // Refresh truly failed — session is unrecoverable client-side
-        await supabase.auth.signOut().catch(() => {});
-        setToken(null);
-        return null;
-    }
-
-    // Token is still valid — validate with server
-    if (typeof supabase?.auth?.getUser === 'function') {
-        const { data, error } = await supabase.auth.getUser(accessToken).catch(() => ({ data: { user: null }, error: new Error('Failed to validate session') }));
-        if (error || !data?.user?.id) {
-            const bridgedSession = await hydrateSupabaseSessionFromBridge().catch(() => null);
-            if (bridgedSession?.access_token) {
-                return bridgedSession.access_token;
-            }
-
-            await supabase.auth.signOut().catch(() => {});
-            setToken(null);
-            return null;
-        }
-    }
-
-    setToken(accessToken);
-    return accessToken;
-};
 
 export const changePassword = async (_currentPassword, newPassword) => {
     if (!newPassword) {
@@ -1277,7 +723,8 @@ const getAppUserId = async () => {
         throw new Error('Must be logged in to write data');
     }
 
-    if (cachedAppUserId && cachedAuthToken === token) {
+    const cachedAppUserId = readCachedAppUserId(token);
+    if (cachedAppUserId) {
         return cachedAppUserId;
     }
 
@@ -1286,9 +733,8 @@ const getAppUserId = async () => {
         throw new Error('Failed to resolve the current user for Supabase writes');
     }
 
-    cachedAppUserId = user.id;
-    cachedAuthToken = token;
-    return cachedAppUserId;
+    rememberAppUserId(token, user.id);
+    return user.id;
 };
 
 const normalizeWeeklySummaryTimeZone = (timeZone) => {

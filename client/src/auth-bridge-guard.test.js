@@ -6,12 +6,16 @@ import { describe, expect, it } from 'vitest';
 const srcDir = path.dirname(fileURLToPath(import.meta.url));
 
 describe('client auth bridge guard', () => {
-  it('limits auth route bridge usage in authApi to the approved compatibility surface', async () => {
-    const authApiSource = await readFile(path.resolve(srcDir, 'api/authApi.js'), 'utf8');
+  it('limits auth route bridge usage in the API layer to the approved compatibility surface', async () => {
+    // The transport core moved to api/core/session.ts (RIV-025); scan every file that
+    // can call authFetch so the approved surface cannot grow in either place.
+    const sources = await Promise.all(['api/authApi.js', 'api/core/session.ts'].map(
+      (file) => readFile(path.resolve(srcDir, file), 'utf8'),
+    ));
 
-    const bridgedRoutes = [
-      ...authApiSource.matchAll(/authFetch\('\/auth\/([^']+)'/g),
-    ].map((match) => match[1]);
+    const bridgedRoutes = sources.flatMap((source) => [
+      ...source.matchAll(/authFetch\('\/auth\/([^']+)'/g),
+    ].map((match) => match[1]));
 
     expect([...new Set(bridgedRoutes)].sort()).toEqual([
       '2fa/disable',
