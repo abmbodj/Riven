@@ -5,7 +5,7 @@ import { PASSWORD, SUPABASE } from '../lib/config.mjs';
 
 export const meta = {
   feature: 'mock-exams',
-  covers: 'Forged exam attempts earn no XP; real attempts are re-scored server-side; concurrent completes grant once',
+  covers: 'Forged exam attempts earn no XP; real attempts are re-scored server-side; concurrent completes grant once; clients cannot reset xp_awarded/score',
   doc: 'docs/features/mock-exams.md',
 };
 
@@ -74,6 +74,21 @@ export default async function ({ page, step, expect, signIn, sql }) {
     expect(granted.length).toBe(1);
     expect(granted[0].xpEarned).toBe(120);
     expect(await xpTotal()).toBe(before + 120);
+  });
+
+  await step('resetting xp_awarded or score through PostgREST is refused', async () => {
+    const [{ id }] = await sql('select id from public.exam_attempts where exam_id = $1 and xp_awarded = 120', [examId]);
+    const before = await xpTotal();
+    for (const patch of [{ xp_awarded: null }, { score: 0 }, { total: 1 }]) {
+      const res = await fetch(`${SUPABASE.url}/rest/v1/exam_attempts?id=eq.${id}`, { method: 'PATCH', headers, body: JSON.stringify(patch) });
+      expect(res.ok).toBe(false);
+    }
+    const replay = await complete(id);
+    expect(replay.xpEarned).toBe(0);
+    expect(await xpTotal()).toBe(before);
+    const forgedInsert = await insertAttempt({ exam_id: examId, score: 4, total: 4, xp_awarded: 999, answers: [] });
+    const [row] = await sql('select xp_awarded from public.exam_attempts where id = $1', [forgedInsert]);
+    expect(row.xp_awarded).toBeNull();
   });
 
   await step('the dashboard shows the server-awarded XP', async () => {

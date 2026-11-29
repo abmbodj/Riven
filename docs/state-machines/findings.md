@@ -45,7 +45,7 @@ states. For the replay-scheduler checkers (Stripe, groups), it counts complete s
 | # | Impact | Finding | Class | Checker key |
 |---|---|---|---|---|
 | 1 | Paying web user stays Free | Stripe event acknowledged but never applied | confirmed | `S3-*`, `S1 \| new-subscriber` |
-| 2 | Unlimited XP (breaks a security invariant) | Student resets `xp_awarded` / `study_state` via PostgREST and replays | model | `X1 \| exam-replay-after-reset`, `X1 \| tutor-replay-after-reset` |
+| 2 | Unlimited XP (breaks a security invariant) | Student resets `xp_awarded` / `study_state` via PostgREST and replays | model | `X1 \| exam-replay-after-reset` — **exam path fixed** (server scoring + trigger 20261129130000, `exam-xp-integrity`); `X1 \| tutor-replay-after-reset` open (design: docs/design/study-session-xp.md) |
 | 3 | UI stuck after notes are done | Note-enhancement rail stuck on the last active snapshot | model | `U1` — **fixed** (restore effect runs once per note; 22 → 0 re-queries per enhancement in `audio-to-notes`) |
 | 4 | Lifetime buyer ends Free | Late subscription checkout overwrites lifetime | confirmed | `S1`/`S2 \| upgrade-to-lifetime` |
 | 5 | Job never finishes | Lost dispatch, or killed non-lecture job, orphaned forever | model | `J5` |
