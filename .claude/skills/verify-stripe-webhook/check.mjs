@@ -28,6 +28,7 @@ const args = process.argv.slice(2);
 const SHARED = args.includes('--module') ? path.resolve(args[args.indexOf('--module') + 1]) : path.join(ROOT, 'supabase/functions/_shared');
 const core = await import(pathToFileURL(path.join(SHARED, 'stripeWebhookCore.mjs')));
 const { isPremiumActive } = await import(pathToFileURL(path.join(SHARED, 'premiumAccess.mjs')));
+const { claimStripeEvent, STRIPE_EVENT_CLAIM_STALE_MS } = await import(pathToFileURL(path.join(SHARED, 'stripeEventClaimCore.mjs')));
 
 const DAY_S = 86_400;
 const NOW_S = Math.floor(Date.now() / 1000);
@@ -74,7 +75,7 @@ const SCENARIOS = [
 function makeWorld(scenario) {
     const db = {
         user: { id: 7, email: 'u@example.test', role: 'user', simulate_free_tier: false, subscription_expires_at: null, stripe_subscription_id: null, ...structuredClone(scenario.user) },
-        processed: new Set(),
+        processed: new Map(), // stripe_processed_events: event_id -> { status, claimed_at }
         notifications: 0,
     };
     const applied = new Set();
@@ -89,7 +90,9 @@ function makeWorld(scenario) {
         },
         customers: { retrieve: async () => ({ id: 'cus_1', email: db.user.email }) },
     };
-    return { db, stripe, applied };
+    // Clock: concurrent copies share an instant; Stripe's automatic retries come minutes later.
+    const clock = { now: Date.now() };
+    return { db, stripe, applied, clock };
 }
 
 // ---------- replay scheduler ----------
@@ -118,7 +121,8 @@ function makeRuntime(world, sched, faultBudget, log) {
     const pick = (u) => ({ id: u.id, email: u.email, role: u.role, simulate_free_tier: u.simulate_free_tier, subscription_tier: u.subscription_tier, subscription_expires_at: u.subscription_expires_at });
     // Mirrors supabase/functions/stripe-webhook/index.ts:73-206 (one SQL statement each).
     const persistenceFor = (who) => ({
-        updateUserFromCheckout: (p) => op(who, `UPDATE users SET tier=${p.tier}`, () => { // 74-96: blind update by id
+        updateUserFromCheckout: (p) => op(who, `UPDATE users SET tier=${p.tier}${p.preserveLifetime ? " WHERE tier <> 'lifetime'" : ''}`, () => { // 74-112: update by id, atomic lifetime guard for supporter checkouts
+            if (p.preserveLifetime && db.user.subscription_tier === 'lifetime') return 'kept-lifetime';
             Object.assign(db.user, { subscription_tier: p.tier, stripe_customer_id: p.stripeCustomerId, stripe_subscription_id: p.stripeSubscriptionId, subscription_expires_at: p.expiresAt ?? null });
             return true;
         }),
@@ -134,21 +138,40 @@ function makeRuntime(world, sched, faultBudget, log) {
         }),
         createUserNotification: () => op(who, 'INSERT notification', () => { db.notifications++; }), // 180-205
     });
-    // Mirrors the request handler, index.ts:251-274.
+    // Mirrors claimStore in stripe-webhook/index.ts (one SQL statement each); the claim
+    // decision itself is the REAL claimStripeEvent.
+    const storeFor = (who) => ({
+        insertProcessing: (id, at) => op(who, "claim INSERT 'processing' ON CONFLICT DO NOTHING", () => {
+            if (db.processed.has(id)) return false;
+            db.processed.set(id, { status: 'processing', claimed_at: at }); return true;
+        }),
+        read: (id) => op(who, 'SELECT claim', () => (db.processed.has(id) ? { ...db.processed.get(id) } : null)),
+        takeOver: (id, prev, at) => op(who, 'UPDATE claim SET claimed_at (CAS on stale processing row)', () => {
+            const row = db.processed.get(id);
+            if (!row || row.status !== 'processing' || row.claimed_at !== prev) return false;
+            row.claimed_at = at; return true;
+        }),
+        markDone: (id) => op(who, "UPDATE claim SET status='done'", () => { const row = db.processed.get(id); if (row) row.status = 'done'; }),
+        release: (id, at) => op(who, 'DELETE own processing claim', () => {
+            const row = db.processed.get(id);
+            if (row && row.status === 'processing' && row.claimed_at === at) db.processed.delete(id);
+        }),
+    });
+    // Mirrors the request handler in stripe-webhook/index.ts (claim, process, release on error, mark done).
     async function deliver(event, who) {
+        const store = storeFor(who);
         try {
-            const claimed = await op(who, 'claim (INSERT ... ON CONFLICT DO NOTHING)', () => { // 45-54
-                if (db.processed.has(event.id)) return false;
-                db.processed.add(event.id); return true;
-            });
-            if (!claimed) return { status: 200, note: 'duplicate' };
+            const claim = await claimStripeEvent({ eventId: event.id, store, now: world.clock.now });
+            if (claim.outcome === 'duplicate') return { status: 200, note: 'duplicate' };
+            if (claim.outcome === 'busy') return { status: 409, note: 'busy' };
             try {
                 await core.processStripeWebhookEvent({ event, stripe: world.stripe, persistence: persistenceFor(who), logger: quiet });
                 world.applied.add(event.id);
             } catch (error) {
-                await op(who, 'release (DELETE claim)', () => { db.processed.delete(event.id); }).catch(() => {}); // 265-268
+                await store.release(event.id, claim.claimedAt).catch(() => {});
                 throw error;
             }
+            await store.markDone(event.id);
             return { status: 200 };
         } catch {
             return { status: 500 };
@@ -204,6 +227,7 @@ async function runOnce(scenario, order, dup, sched) {
         log.push(`   responses: ${results.map((r) => r.status + (r.note ? ` ${r.note}` : '')).join(', ') || 'none (killed)'}`);
     }
     for (let round = 0; round < 2; round++) {
+        world.clock.now += 5 * 60_000; // Stripe's first retries come minutes apart (> STRIPE_EVENT_CLAIM_STALE_MS)
         for (const ev of scenario.events) {
             if (acked.has(ev.id)) continue;
             log.push(`-- Stripe automatic retry of ${ev.id}`);
@@ -269,7 +293,8 @@ const found = [...failures.keys()].sort();
 const summary = {
     checker: 'verify-stripe-webhook',
     realCode: ['supabase/functions/_shared/stripeWebhookCore.mjs processStripeWebhookEvent', 'supabase/functions/_shared/premiumAccess.mjs isPremiumActive'],
-    mirrors: ['stripe-webhook/index.ts claimEvent 45-54, releaseEvent 57-60, persistence 73-206, handler 251-274', 'reconcile-subscriptions/index.ts 143-190, 245-254'],
+    realCodeAlso: 'supabase/functions/_shared/stripeEventClaimCore.mjs claimStripeEvent (stale window ' + STRIPE_EVENT_CLAIM_STALE_MS + ' ms)',
+    mirrors: ['stripe-webhook/index.ts claimStore, persistence, handler (claim -> process -> release on error -> mark done)', 'reconcile-subscriptions/index.ts 143-190, 245-254'],
     bound: `${SCENARIOS.length} scenarios; every delivery order of distinct events; no event or exactly one event delivered twice concurrently; at most one fault (DB error or kill) at any DB statement; then up to 2 Stripe retry rounds and one reconcile`,
     statesExplored: runs,
     invariants: Object.entries(PROPERTIES).map(([id, p]) => ({ id, says: p.says, holds: !found.some((k) => k.startsWith(id)) })),

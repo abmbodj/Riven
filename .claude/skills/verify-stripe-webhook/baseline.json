@@ -1,12 +1,4 @@
 {
-  "knownViolations": [
-    "S1-paid-user-has-premium | new-subscriber",
-    "S1-paid-user-has-premium | upgrade-to-lifetime",
-    "S2-lifetime-never-lost | upgrade-to-lifetime",
-    "S3-acked-event-was-applied | lapse-resubscribe",
-    "S3-acked-event-was-applied | new-subscriber",
-    "S3-acked-event-was-applied | renewal",
-    "S3-acked-event-was-applied | upgrade-to-lifetime"
-  ],
-  "note": "Violations against the real stripeWebhookCore.mjs at the sync commit in SKILL.md. Remove an entry only after the fix is merged and the checker lists it under baseline.fixed."
+  "knownViolations": [],
+  "note": "Violations against the real stripeWebhookCore.mjs / stripeEventClaimCore.mjs at the sync commit in SKILL.md. Remove an entry only after the fix is merged and the checker lists it under baseline.fixed."
 }

@@ -6,6 +6,7 @@ import { checkRateLimit } from '../_shared/rateLimit.ts';
 import { getSupabaseAdmin } from '../_shared/supabaseAdmin.ts';
 import { getStripeClient } from '../_shared/stripe.ts';
 import { processStripeWebhookEvent } from '../_shared/stripeWebhookCore.mjs';
+import { claimStripeEvent } from '../_shared/stripeEventClaimCore.mjs';
 
 type CheckoutUpdatePayload = {
   userId: number;
@@ -13,6 +14,8 @@ type CheckoutUpdatePayload = {
   stripeCustomerId: string | null;
   stripeSubscriptionId: string | null;
   expiresAt: string | null;
+  /** Supporter checkouts must not replace a lifetime tier. */
+  preserveLifetime?: boolean;
 };
 
 const USER_BILLING_STATE_SELECT = 'id, email, role, simulate_free_tier, subscription_tier, subscription_expires_at';
@@ -38,25 +41,55 @@ const ensureWebhookEnvironment = () => {
   }
 };
 
-// RIV-027: atomically claim an event before processing. Returns true only if THIS
-// call inserted the row (won the claim); a concurrent duplicate delivery gets false.
-// This replaces the previous check-then-act sequence, which had a TOCTOU race where
-// two concurrent deliveries could both pass the existence check and double-process.
-const claimEvent = async (eventId: string): Promise<boolean> => {
-  const admin = getSupabaseAdmin();
-  const { data, error } = await admin
-    .from('stripe_processed_events')
-    .upsert([{ event_id: eventId }], { onConflict: 'event_id', ignoreDuplicates: true })
-    .select('event_id');
-
-  if (error) throw error;
-  return Array.isArray(data) && data.length > 0;
-};
-
-// Release a previously-claimed event so Stripe's retry can reprocess it after a failure.
-const releaseEvent = async (eventId: string) => {
-  const admin = getSupabaseAdmin();
-  await admin.from('stripe_processed_events').delete().eq('event_id', eventId);
+// RIV-027 + two-phase claim (stripeEventClaimCore.mjs): an event is 'processing' until it
+// has been applied, then 'done'. A killed attempt leaves a stale 'processing' row that the
+// next Stripe retry takes over, instead of being acknowledged as a duplicate forever.
+const claimStore = {
+  async insertProcessing(eventId: string, claimedAt: string) {
+    const { data, error } = await getSupabaseAdmin()
+      .from('stripe_processed_events')
+      .upsert([{ event_id: eventId, status: 'processing', claimed_at: claimedAt }], { onConflict: 'event_id', ignoreDuplicates: true })
+      .select('event_id');
+    if (error) throw error;
+    return Array.isArray(data) && data.length > 0;
+  },
+  async read(eventId: string) {
+    const { data, error } = await getSupabaseAdmin()
+      .from('stripe_processed_events')
+      .select('status, claimed_at')
+      .eq('event_id', eventId)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  },
+  async takeOver(eventId: string, previousClaimedAt: string, claimedAt: string) {
+    const { data, error } = await getSupabaseAdmin()
+      .from('stripe_processed_events')
+      .update({ claimed_at: claimedAt })
+      .eq('event_id', eventId)
+      .eq('status', 'processing')
+      .eq('claimed_at', previousClaimedAt)
+      .select('event_id');
+    if (error) throw error;
+    return Array.isArray(data) && data.length > 0;
+  },
+  async markDone(eventId: string) {
+    const { error } = await getSupabaseAdmin()
+      .from('stripe_processed_events')
+      .update({ status: 'done', processed_at: new Date().toISOString() })
+      .eq('event_id', eventId);
+    if (error) throw error;
+  },
+  // Only our own claim: a slower attempt must not delete a claim another one took over.
+  async release(eventId: string, claimedAt: string) {
+    const { error } = await getSupabaseAdmin()
+      .from('stripe_processed_events')
+      .delete()
+      .eq('event_id', eventId)
+      .eq('status', 'processing')
+      .eq('claimed_at', claimedAt);
+    if (error) throw error;
+  },
 };
 
 const cleanupOldEvents = async () => {
@@ -65,6 +98,7 @@ const cleanupOldEvents = async () => {
   const { error: cleanupError } = await admin
     .from('stripe_processed_events')
     .delete()
+    .eq('status', 'done')
     .lt('processed_at', cutoffIso);
 
   if (cleanupError) throw cleanupError;
@@ -77,9 +111,10 @@ const persistence = {
     stripeCustomerId,
     stripeSubscriptionId,
     expiresAt,
-  }: CheckoutUpdatePayload) {
+    preserveLifetime = false,
+  }: CheckoutUpdatePayload): Promise<boolean | 'kept-lifetime'> {
     const admin = getSupabaseAdmin();
-    const { data, error } = await admin
+    let update = admin
       .from('users')
       .update({
         subscription_tier: tier,
@@ -87,12 +122,22 @@ const persistence = {
         stripe_subscription_id: stripeSubscriptionId,
         subscription_expires_at: expiresAt ?? null,
       })
-      .eq('id', userId)
-      .select('id')
-      .maybeSingle();
+      .eq('id', userId);
+    // Atomic guard: the row is only updated when it is not lifetime.
+    if (preserveLifetime) update = update.neq('subscription_tier', 'lifetime');
+    const { data, error } = await update.select('id').maybeSingle();
 
     if (error) throw error;
-    return Boolean(data?.id);
+    if (data?.id) return true;
+    if (!preserveLifetime) return false;
+
+    const { data: existing, error: readError } = await admin
+      .from('users')
+      .select('subscription_tier')
+      .eq('id', userId)
+      .maybeSingle();
+    if (readError) throw readError;
+    return existing?.subscription_tier === 'lifetime' ? 'kept-lifetime' : false;
   },
 
   async getSubscriptionTierByCustomerId(stripeCustomerId: string) {
@@ -251,11 +296,15 @@ serve(async (request) => {
       });
     }
 
-    // RIV-027: claim the event up front; a concurrent duplicate delivery loses the race.
-    const claimed = await claimEvent(event.id);
-    if (!claimed) {
+    const claim = await claimStripeEvent({ eventId: event.id, store: claimStore });
+    if (claim.outcome === 'duplicate') {
       console.info(`[Stripe Webhook] Skipping duplicate event: ${event.id}`);
       return jsonResponse({ received: true, duplicate: true }, {}, request);
+    }
+    if (claim.outcome === 'busy') {
+      // Another attempt is processing it right now. Not a 2xx, so Stripe retries later.
+      console.info(`[Stripe Webhook] Event ${event.id} is being processed by another attempt`);
+      return jsonResponse({ error: 'Event is being processed; retry later', retry: true }, { status: 409 }, request);
     }
 
     try {
@@ -267,9 +316,11 @@ serve(async (request) => {
       });
     } catch (processingError) {
       // Release the claim so Stripe's automatic retry can reprocess this event.
-      await releaseEvent(event.id).catch(() => {});
+      await claimStore.release(event.id, claim.claimedAt).catch(() => {});
       throw processingError;
     }
+    // If this fails the row stays 'processing'; Stripe's retry takes it over once stale.
+    await claimStore.markDone(event.id);
 
     // Best-effort cleanup of old idempotency rows after a successful process.
     await cleanupOldEvents().catch(() => {});

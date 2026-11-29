@@ -1,6 +1,6 @@
 ---
 name: verify-stripe-webhook
-description: Exhaustively checks that Stripe webhook deliveries (any order, concurrent duplicate deliveries, a DB error or a killed function at any statement, Stripe retries) plus the daily reconcile leave Riven web premium access correct, by running the real processStripeWebhookEvent and isPremiumActive under a replay scheduler with the stripe_processed_events claim/release wrapper mirrored. Use before merging changes to stripeWebhookCore.mjs, premiumAccess.mjs, stripe-webhook/index.ts or reconcile-subscriptions/index.ts, or when asked whether a web subscriber can lose Pro or a lifetime buyer can be downgraded.
+description: Exhaustively checks that Stripe webhook deliveries (any order, concurrent duplicate deliveries, a DB error or a killed function at any statement, Stripe retries) plus the daily reconcile leave Riven web premium access correct, by running the real processStripeWebhookEvent and isPremiumActive under a replay scheduler with the real two-phase stripe_processed_events claim (claimStripeEvent) and its store mirrored. Use before merging changes to stripeWebhookCore.mjs, premiumAccess.mjs, stripe-webhook/index.ts or reconcile-subscriptions/index.ts, or when asked whether a web subscriber can lose Pro or a lifetime buyer can be downgraded.
 ---
 
 # verify-stripe-webhook
@@ -24,12 +24,17 @@ Exit 0 = matches baseline; 1 = new violation; 2 = a baseline violation is gone.
 
 ## How it checks
 
-- **Real code**: `processStripeWebhookEvent` (`_shared/stripeWebhookCore.mjs`) and
-  `isPremiumActive` (`_shared/premiumAccess.mjs`), imported directly.
-- **Mirrors**: the handler wrapper `stripe-webhook/index.ts:251-274` (claim -> process ->
-  release on caught error), `claimEvent` 45-54 (INSERT ... ON CONFLICT DO NOTHING),
-  `releaseEvent` 57-60, the persistence object 73-206 (one SQL statement each), and the
-  reconcile rule `reconcile-subscriptions/index.ts` 143-190 / 245-254.
+- **Real code**: `processStripeWebhookEvent` (`_shared/stripeWebhookCore.mjs`),
+  `claimStripeEvent` (`_shared/stripeEventClaimCore.mjs`, the two-phase claim decision)
+  and `isPremiumActive` (`_shared/premiumAccess.mjs`), imported directly.
+- **Mirrors**: the handler in `stripe-webhook/index.ts` (claim -> process -> release own
+  claim on caught error -> mark done; `busy` -> 409), its `claimStore` (insert
+  'processing', read, compare-and-set take-over, mark done, release; one SQL statement
+  each), the persistence object (one statement each), and the reconcile rule
+  `reconcile-subscriptions/index.ts` 143-190 / 245-254.
+- **Time**: concurrent copies of a delivery share one instant; each Stripe retry round
+  comes 5 minutes later, past the 60 s stale window, so a killed attempt's claim is taken
+  over by the retry.
 - **Replay scheduler** (stateless model checking): every persistence call is a pending
   DB statement; the driver chooses which runs next and, once per run, may make it throw
   (transient DB error) or kill its request (function timeout: no catch, no release).
@@ -47,36 +52,44 @@ Exit 0 = matches baseline; 1 = new violation; 2 = a baseline violation is gone.
 
 ## Known findings (baseline.json)
 
-1. **Claim without completion loses the event** (`S3`, all scenarios; `S1 | new-subscriber`).
-   (a) The function is killed after `claimEvent` (timeout): the claim row stays, Stripe's
-   retry gets `200 duplicate`, the purchase is never applied. (b) Delivery #1 claims,
-   Stripe's concurrent retry #2 gets `200 duplicate`, #1 then hits a DB error and
-   releases, too late: Stripe already has its 2xx. Reconcile only revisits `supporter`
-   rows, so a paying user stays `free`.
-2. **Stale subscription checkout overwrites lifetime** (`S1`/`S2 | upgrade-to-lifetime`,
-   no fault needed). If the monthly `checkout.session.completed` is (re)delivered after
-   the lifetime checkout, `updateUserFromCheckout` blindly sets `supporter`; the
-   subsequent `customer.subscription.deleted` for the cancelled monthly sub downgrades to
-   `free`. The lifetime guard exists only in the deleted branch.
+None. Fixed on 2026-11-29 (the checker listed every entry under `baseline.fixed`):
+
+1. **Claim without completion lost the event** (`S3`, all scenarios; `S1 | new-subscriber`).
+   The one-phase claim row was written before processing, so a killed attempt (or a
+   concurrent duplicate answered `200 duplicate` before the first attempt errored and
+   released) left Stripe with a 2xx for an event that was never applied. Fixed by the
+   two-phase claim (`processing` -> `done`, stale take-over, 409 while busy), migration
+   `20261129150000_stripe_event_two_phase_claim.sql`.
+2. **Stale subscription checkout overwrote lifetime** (`S1`/`S2 | upgrade-to-lifetime`).
+   A monthly `checkout.session.completed` (re)delivered after the lifetime checkout set
+   `supporter`; the later `subscription.deleted` then downgraded to `free`. Fixed by
+   `preserveLifetime` on supporter checkouts (atomic `subscription_tier <> 'lifetime'`
+   guard in `updateUserFromCheckout`).
+
+What-if (mutation) runs that bring them back: make `claimStripeEvent` treat any existing
+row as a duplicate (all 7), or pass `preserveLifetime: false` (`S1`/`S2 | upgrade-to-lifetime`).
 
 ## Scope and limits
 
 Not covered: signature verification, `cancelOtherSubscriptions` side effects on other
 events, email fallback matching more than one user, notifications, the 7-day cleanup of
-claim rows, RevenueCat (see `verify-entitlements`). Stripe API calls are not scheduling
+claim rows, RevenueCat (see `verify-entitlements`). A live attempt slower than the 60 s
+stale window can be taken over and both attempts apply the event; the user-row writes are
+idempotent for the same event, so only a duplicate notification can result (not modeled). Stripe API calls are not scheduling
 points and return Stripe's final truth.
 
 ## Coverage record
 
 | Check part | Real code |
 |---|---|
-| imported | `_shared/stripeWebhookCore.mjs`, `_shared/premiumAccess.mjs` |
-| `makeRuntime.deliver` | `stripe-webhook/index.ts` 45-60, 251-274 |
-| `persistenceFor` | `stripe-webhook/index.ts` 73-206 |
+| imported | `_shared/stripeWebhookCore.mjs`, `_shared/stripeEventClaimCore.mjs`, `_shared/premiumAccess.mjs` |
+| `makeRuntime.deliver` | `stripe-webhook/index.ts` request handler |
+| `storeFor` | `stripe-webhook/index.ts` `claimStore` |
+| `persistenceFor` | `stripe-webhook/index.ts` `persistence` |
 | `reconcile` | `reconcile-subscriptions/index.ts` 143-190, 245-254 |
 
 **Sync commit: `a2da44d`.**
 
 ```bash
-git log --oneline a2da44d..HEAD -- supabase/functions/_shared/stripeWebhookCore.mjs supabase/functions/_shared/premiumAccess.mjs supabase/functions/stripe-webhook/index.ts supabase/functions/reconcile-subscriptions/index.ts
+git log --oneline a2da44d..HEAD -- supabase/functions/_shared/stripeWebhookCore.mjs supabase/functions/_shared/stripeEventClaimCore.mjs supabase/functions/_shared/premiumAccess.mjs supabase/functions/stripe-webhook/index.ts supabase/functions/reconcile-subscriptions/index.ts
 ```

@@ -1,6 +1,7 @@
 // Stripe webhook (edge function stripe-webhook, the endpoint production Stripe calls).
 // Characterizes billing state changes from signed events: signature checks, checkout →
-// Supporter with expiry, duplicate delivery ignored, cancellation → free, lifetime kept.
+// Supporter with expiry, duplicate delivery ignored, cancellation → free, lifetime kept
+// (also against a late subscription checkout), two-phase claim: busy → 409, stale → taken over.
 // Stripe API reads it makes are answered by the Stripe fake.
 import crypto from 'node:crypto';
 import { SUPABASE } from '../lib/config.mjs';
@@ -82,5 +83,29 @@ export default async function ({ page, step, expect, signIn, sql }) {
     const res = await deliver({ id: 'evt_deleted_2', type: 'customer.subscription.deleted', data: { object: { id: 'sub_old', customer: 'cus_fake_local' } } });
     expect(res.status).toBe(200);
     expect((await billing()).subscription_tier).toBe('lifetime');
+  });
+
+  await step('a late subscription checkout does not replace lifetime', async () => {
+    const res = await deliver({ ...checkout, id: 'evt_checkout_late' });
+    expect(res.status).toBe(200);
+    expect((await billing()).subscription_tier).toBe('lifetime');
+  });
+
+  await step('a fresh processing claim gets 409 so Stripe retries later', async () => {
+    await sql("update public.users set subscription_tier = 'free' where id = $1", [userId]);
+    await sql("insert into public.stripe_processed_events (event_id, status, claimed_at) values ('evt_checkout_busy', 'processing', now())");
+    const res = await deliver({ ...checkout, id: 'evt_checkout_busy' });
+    expect(res.status).toBe(409);
+    expect((await billing()).subscription_tier).toBe('free');
+  });
+
+  await step('a claim left by a killed attempt is taken over and applied', async () => {
+    await sql("insert into public.stripe_processed_events (event_id, status, claimed_at) values ('evt_checkout_killed', 'processing', now() - interval '5 minutes')");
+    const res = await deliver({ ...checkout, id: 'evt_checkout_killed' });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body)).not.toHaveProperty('duplicate');
+    expect((await billing()).subscription_tier).toBe('supporter');
+    const [{ status }] = await sql("select status from public.stripe_processed_events where event_id = 'evt_checkout_killed'");
+    expect(status).toBe('done');
   });
 }

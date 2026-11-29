@@ -44,10 +44,10 @@ states. For the replay-scheduler checkers (Stripe, groups), it counts complete s
 
 | # | Impact | Finding | Class | Checker key |
 |---|---|---|---|---|
-| 1 | Paying web user stays Free | Stripe event acknowledged but never applied | confirmed | `S3-*`, `S1 \| new-subscriber` |
+| 1 | Paying web user stays Free | Stripe event acknowledged but never applied | confirmed | `S3-*`, `S1 \| new-subscriber` — **fixed** (two-phase claim, `stripeEventClaimCore.mjs` + migration 20261129150000; `stripe-webhook` journey) |
 | 2 | Unlimited XP (breaks a security invariant) | Student resets `xp_awarded` / `study_state` via PostgREST and replays | model | `X1 \| exam-replay-after-reset` — **exam path fixed** (server scoring + trigger 20261129130000, `exam-xp-integrity`); `X1 \| tutor-replay-after-reset` open (design: docs/design/study-session-xp.md) |
 | 3 | UI stuck after notes are done | Note-enhancement rail stuck on the last active snapshot | model | `U1` — **fixed** (restore effect runs once per note; 22 → 0 re-queries per enhancement in `audio-to-notes`) |
-| 4 | Lifetime buyer ends Free | Late subscription checkout overwrites lifetime | confirmed | `S1`/`S2 \| upgrade-to-lifetime` |
+| 4 | Lifetime buyer ends Free | Late subscription checkout overwrites lifetime | confirmed | `S1`/`S2 \| upgrade-to-lifetime` — **fixed** (`preserveLifetime` atomic guard; `stripe-webhook` journey) |
 | 5 | Job never finishes | Lost dispatch, or killed non-lecture job, orphaned forever | model | `J5` |
 | 6 | 20+ min delay, audio transcribed twice | Early Deepgram callback overwritten | model | `J1`, `J2`, `J3` |
 | 7 | Double XP, lost XP | Duplicate exam-complete, read-modify-write of xp_total, crash between mark and credit | model | `X1 \| *-duplicate-*`, `X2`, `X3` |
@@ -109,6 +109,11 @@ succeed. Reconcile never revisits `free` rows, so a lost checkout stays lost.
 
 Optionally, have reconcile re-query Stripe for `free` users that have a
 `stripe_customer_id`.
+
+**Status: fixed (2026-11-29)** as proposed: `_shared/stripeEventClaimCore.mjs`
+(`claimStripeEvent`, shared with the checker), `claimStore` in `stripe-webhook/index.ts`,
+migration `20261129150000_stripe_event_two_phase_claim.sql` (existing rows become
+`done`). The optional reconcile change was not made.
 
 ### 2. XP farming through PostgREST (model; policy text confirmed)
 
@@ -267,6 +272,10 @@ after the lifetime purchase:
 the current tier first, or use `UPDATE ... WHERE subscription_tier <> 'lifetime'` for
 supporter checkouts. This is the same kind of bug as the existing `verify-entitlements` P3
 finding for RevenueCat.
+
+**Status: fixed (2026-11-29)**: supporter checkouts pass `preserveLifetime`, and
+`updateUserFromCheckout` adds `subscription_tier <> 'lifetime'` to the UPDATE (no
+read-then-write), returning `checkout-kept-lifetime`. The RevenueCat P3 variant is open.
 
 ### 5. Jobs orphaned forever (model)
 

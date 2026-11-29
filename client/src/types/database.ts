@@ -2299,16 +2299,22 @@ export type Database = {
       }
       stripe_processed_events: {
         Row: {
+          claimed_at: string
           event_id: string
           processed_at: string | null
+          status: string
         }
         Insert: {
+          claimed_at?: string
           event_id: string
           processed_at?: string | null
+          status?: string
         }
         Update: {
+          claimed_at?: string
           event_id?: string
           processed_at?: string | null
+          status?: string
         }
         Relationships: []
       }

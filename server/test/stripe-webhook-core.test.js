@@ -415,4 +415,36 @@ describe('Stripe webhook core processor', () => {
         expect(persistence.downgradeUserByCustomerId).not.toHaveBeenCalled();
         expect(persistence.createUserNotification).not.toHaveBeenCalled();
     });
+
+    it('never replaces a lifetime tier with a late subscription checkout', async () => {
+        stripe.checkout.sessions.retrieve.mockResolvedValue({ payment_status: 'paid', mode: 'subscription', subscription: 'sub_late' });
+        stripe.subscriptions.retrieve.mockResolvedValue({ current_period_end: Math.floor(Date.now() / 1000) + 3600 });
+        persistence.updateUserFromCheckout.mockResolvedValue('kept-lifetime');
+
+        const result = await processStripeWebhookEvent({
+            event: { type: 'checkout.session.completed', data: { object: { id: 'cs_late', client_reference_id: '42', customer: 'cus_1', subscription: 'sub_late' } } },
+            stripe,
+            persistence,
+            logger,
+        });
+
+        expect(persistence.updateUserFromCheckout).toHaveBeenCalledWith(expect.objectContaining({ userId: 42, tier: 'supporter', preserveLifetime: true }));
+        expect(result).toEqual({ outcome: 'checkout-kept-lifetime', tier: 'lifetime' });
+        expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+    });
+
+    it('does not ask to preserve lifetime for a lifetime checkout', async () => {
+        stripe.checkout.sessions.retrieve.mockResolvedValue({ payment_status: 'paid', mode: 'payment', subscription: null });
+        persistence.updateUserFromCheckout.mockResolvedValue(true);
+        stripe.subscriptions.list.mockResolvedValue({ data: [] });
+
+        await processStripeWebhookEvent({
+            event: { type: 'checkout.session.completed', data: { object: { id: 'cs_life', client_reference_id: '42', customer: 'cus_1' } } },
+            stripe,
+            persistence,
+            logger,
+        });
+
+        expect(persistence.updateUserFromCheckout).toHaveBeenCalledWith(expect.objectContaining({ tier: 'lifetime', preserveLifetime: false }));
+    });
 });

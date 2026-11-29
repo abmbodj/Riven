@@ -136,13 +136,22 @@ export const processStripeWebhookEvent = async ({
         ? await fetchSubscriptionExpiresAt(stripe, stripeSubscriptionId, logger)
         : null;
 
+      // A subscription checkout must never replace a lifetime purchase: Stripe can deliver
+      // (or retry) a monthly checkout after the lifetime one, and a later
+      // subscription.deleted would then drop the buyer to free (findings #4).
       const updated = await persistence.updateUserFromCheckout({
         userId: Number(userId),
         tier,
         stripeCustomerId,
         stripeSubscriptionId,
         expiresAt,
+        preserveLifetime: tier === 'supporter',
       });
+
+      if (updated === 'kept-lifetime') {
+        logger.warn(`[Stripe Webhook] User ${userId} is lifetime; ignoring subscription checkout ${session.id}.`);
+        return { outcome: 'checkout-kept-lifetime', tier: 'lifetime' };
+      }
 
       if (!updated) {
         logger.error(`[Stripe Webhook] Failed to update user ${userId}: User not found in database.`);

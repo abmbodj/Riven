@@ -10,16 +10,18 @@ stateDiagram-v2
     [*] --> Free
     state Intake {
         [*] --> Claim
-        Claim --> Duplicate: [stripe_processed_events row exists] / 200
-        Claim --> Processing: insert won
-        Processing --> Acked: processStripeWebhookEvent ok / 200
-        Processing --> Released: caught error / delete claim, 500, Stripe retries
-        Processing --> Orphaned: function killed / claim stays
+        Claim --> Duplicate: [row status = done] / 200
+        Claim --> Busy: [row processing, claimed < 60 s ago] / 409, Stripe retries later
+        Claim --> Processing: insert won, or CAS take-over of a stale processing row
+        Processing --> Done: processStripeWebhookEvent ok / status = done, 200
+        Processing --> Released: caught error / delete own claim, 500, Stripe retries
+        Processing --> Stale: function killed / row stays processing
+        Stale --> Processing: Stripe retry after 60 s takes over
     }
     note right of Intake
-        UNSAFE (verify-stripe-webhook S3): Orphaned -> retry -> Duplicate
-        acknowledges an event that was never applied. Also: retry #2 gets
-        Duplicate 200 while #1 later fails and releases.
+        Two-phase claim (stripeEventClaimCore.mjs, 2026-11-29). Before it, a
+        killed attempt left the claim and every retry got Duplicate 200
+        (verify-stripe-webhook S3, now holds).
     end note
     Free --> Supporter: checkout.session.completed [paid, mode=subscription] / tier, expires_at = period end
     Free --> Lifetime: checkout.session.completed [paid, mode=payment] / cancel active subs
@@ -28,11 +30,10 @@ stateDiagram-v2
     Supporter --> Free: customer.subscription.deleted [not lifetime, no other active sub]
     Supporter --> Free: reconcile [expired at provider]
     Supporter --> Lifetime: lifetime checkout
-    Lifetime --> Supporter: stale subscription checkout delivered late (blind update)
+    Lifetime --> Lifetime: stale subscription checkout delivered late / kept (WHERE tier <> lifetime)
     note left of Lifetime
-        UNSAFE (S1/S2 upgrade-to-lifetime): the lifetime guard exists only
-        on subscription.deleted. RevenueCat events also overwrite lifetime
-        (verify-entitlements P3).
+        Stripe S1/S2 fixed 2026-11-29. RevenueCat events can still overwrite
+        lifetime (verify-entitlements P3).
     end note
     Supporter --> Free: RC EXPIRATION retried after re-purchase (verify-entitlements P1)
 ```
