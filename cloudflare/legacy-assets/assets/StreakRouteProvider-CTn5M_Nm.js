@@ -1,0 +1,1 @@
+import{j as t}from"./vendor-react-DG644mxh.js";import{a as o}from"./StreakContext-mdt7VYMO.js";import"./useStreak-DKryp2RC.js";import"./index-_TR3INAn.js";import"./vendor-supabase-BBHTcFuD.js";import"./vendor-db-Dob3nYDb.js";function u({children:r}){return t.jsx(o,{children:r})}export{u as default};

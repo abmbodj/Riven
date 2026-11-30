@@ -35,7 +35,7 @@ function manualChunks(id) {
 export default defineConfig({
   define: {
     'import.meta.env.VITE_APP_RELEASE': JSON.stringify(
-      process.env.SENTRY_RELEASE || process.env.VERCEL_GIT_COMMIT_SHA || process.env.VITE_APP_RELEASE || 'unknown'
+      process.env.SENTRY_RELEASE || process.env.GITHUB_SHA || process.env.VITE_APP_RELEASE || 'unknown'
     ),
   },
   plugins: [
@@ -48,7 +48,7 @@ export default defineConfig({
             project: process.env.SENTRY_PROJECT,
             authToken: process.env.SENTRY_AUTH_TOKEN,
             release:
-              process.env.SENTRY_RELEASE || process.env.VERCEL_GIT_COMMIT_SHA || undefined,
+              process.env.SENTRY_RELEASE || process.env.GITHUB_SHA || undefined,
             telemetry: false,
           }),
         ]

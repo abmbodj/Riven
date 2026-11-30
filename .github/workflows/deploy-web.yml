@@ -1,0 +1,55 @@
+name: Deploy web (rivenos.com)
+
+# Builds the client and deploys the riven-production Cloudflare Worker, which serves
+# rivenos.com. Runs after CI passes on main (so a red build never ships), or by hand.
+# Needs the repository secret CLOUDFLARE_API_TOKEN (Workers Scripts: Edit). Optional:
+# SENTRY_AUTH_TOKEN uploads source maps for the release.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and deploy to Cloudflare
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - name: Check the deploy token is set
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::Add the CLOUDFLARE_API_TOKEN repository secret (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+      - run: npm ci
+        working-directory: client
+      - name: Build
+        run: node cloudflare/build-production.mjs
+        env:
+          GITHUB_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: fauiin-46
+          SENTRY_PROJECT: riven-web
+      - name: Deploy
+        run: npx -y wrangler@4.163.0 deploy --config cloudflare/wrangler.production.jsonc
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: 'false'

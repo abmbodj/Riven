@@ -4,7 +4,7 @@
 ![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111111)
 ![Vite 7](https://img.shields.io/badge/Vite-7-646CFF?logo=vite&logoColor=white)
 ![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%2B%20Edge%20Functions-3ECF8E?logo=supabase&logoColor=white)
-![Vercel](https://img.shields.io/badge/Vercel-ready-000000?logo=vercel&logoColor=white)
+![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020?logo=cloudflare&logoColor=white)
 ![Capacitor](https://img.shields.io/badge/Capacitor-iOS-119EFF?logo=capacitor&logoColor=white)
 ![Vitest](https://img.shields.io/badge/Vitest-tested-6E9F18?logo=vitest&logoColor=white)
 
@@ -54,7 +54,7 @@ Riven combines student workflow tools that usually live in separate apps:
 | Email and auth | Resend, Supabase Auth, Google OAuth, native Apple Sign-In, TOTP 2FA |
 | Mobile | Capacitor 8 iOS project with native auth, notifications, haptics, and RevenueCat |
 | Quality | Vitest, Testing Library, Supertest, ESLint, Dependabot |
-| Hosting | Vercel for client and Express API, Supabase for database and Edge Functions |
+| Hosting | Cloudflare Workers for the web app (rivenos.com) and the Express bridge, Supabase for database and Edge Functions |
 
 ## Quickstart
 
@@ -142,7 +142,7 @@ Use the checked-in examples as the source of truth:
 | `VITE_STRIPE_PRICE_MONTHLY`, `VITE_STRIPE_PRICE_ANNUAL` | Payments | Price IDs shown to web/PWA users |
 | `VITE_RC_IOS_API_KEY` | Native iOS payments | RevenueCat public iOS API key |
 | `VITE_SENTRY_DSN`, `VITE_SENTRY_ENVIRONMENT`, `VITE_SENTRY_RELEASE`, `VITE_SENTRY_TRACES_SAMPLE_RATE` | Observability | Browser/PWA/Capacitor WebView error reporting |
-| `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_RELEASE` | Build-time only | Client source map upload in CI/Vercel |
+| `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_RELEASE` | Build-time only | Client source map upload in the deploy workflow |
 | `VITE_PUBLIC_POSTHOG_KEY`, `VITE_PUBLIC_POSTHOG_HOST` | Analytics | Optional PostHog product analytics |
 | `VITE_ENABLE_LEGACY_AUTH_BRIDGE` | Compatibility | Enables legacy Express auth bridge paths |
 
@@ -274,14 +274,15 @@ Useful focused checks:
 
 ## Deployment
 
-### Vercel
+### Web app (Cloudflare)
 
-The root [`vercel.json`](vercel.json) deploys:
+rivenos.com is the Cloudflare Worker `riven-production` ([`cloudflare/wrangler.production.jsonc`](cloudflare/wrangler.production.jsonc)): it serves the built client and forwards an allowlist of `/api/*` routes to the `riven-migration-api` Worker (the Express bridge).
 
-- `server/index.js` as the `/api/*` backend.
-- `client/package.json` as the static Vite build.
-
-Set both server and client environment variables in the Vercel project. Client variables that start with `VITE_` are baked into the build.
+- Every push to `main` that passes CI deploys it ([`.github/workflows/deploy-web.yml`](.github/workflows/deploy-web.yml)); it can also be run by hand from the Actions tab. It needs the `CLOUDFLARE_API_TOKEN` repository secret.
+- Build settings (public `VITE_*` values) live in [`cloudflare/production-build-config.json`](cloudflare/production-build-config.json), not in a local `.env`.
+- By hand: `node cloudflare/build-production.mjs`, then `npx wrangler@4.163.0 deploy --config cloudflare/wrangler.production.jsonc`.
+- Rollback: Cloudflare dashboard → Workers → riven-production → Deployments → roll back to an earlier version.
+- `cloudflare/legacy-assets/` keeps earlier releases' hashed assets so open tabs and the service worker keep working across a deploy. Keep it.
 
 ### Supabase
 

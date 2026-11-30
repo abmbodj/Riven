@@ -4,7 +4,8 @@ const ALLOWED_ORIGINS = [
   ...(Deno.env.get('ALLOWED_ORIGINS') || '').split(','),
   'https://riven.rocks',
   'https://www.riven.rocks',
-  'https://riven-virid.vercel.app',
+  'https://rivenos.com',
+  'https://www.rivenos.com',
   'capacitor://localhost',
   'ionic://localhost',
   'http://localhost:5173',
@@ -39,7 +40,7 @@ const buildAllowedHeaders = (req?: Request) => {
 
 export function getCorsHeaders(req?: Request): Record<string, string> {
   const origin = (req?.headers?.get('origin') ?? '').replace(/\/+$/, '');
-  // RIV-031: dropped the `.endsWith('.vercel.app')` wildcard (any attacker subdomain).
+  // RIV-031: no wildcard on a shared hosting domain (any attacker subdomain would match).
   // Preview deploys can be allowed explicitly via the ALLOWED_ORIGINS env var.
   const isAllowed =
     ALLOWED_ORIGINS.some((o) => origin === o) ||

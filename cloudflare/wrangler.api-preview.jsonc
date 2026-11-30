@@ -9,7 +9,7 @@
   "vars": {
     "NODE_ENV": "production",
     "RIVEN_WORKER_MODE": "true",
-    "ALLOWED_ORIGINS": "https://rivenos.com,https://www.rivenos.com,https://riven-migration-preview.pmbodj49.workers.dev,https://riven.rocks,https://riven-virid.vercel.app,capacitor://localhost,http://localhost",
+    "ALLOWED_ORIGINS": "https://rivenos.com,https://www.rivenos.com,https://riven-migration-preview.pmbodj49.workers.dev,https://riven.rocks,capacitor://localhost,http://localhost",
     "CLIENT_URL": "https://rivenos.com"
   },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "f92604e0ca6f4e449375b0b35f421670" }],

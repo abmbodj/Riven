@@ -56,7 +56,7 @@ if (process.env.NODE_ENV !== 'test' && process.env.SENTRY_DSN) {
     });
 }
 
-// Trust the first proxy (Render/Vercel load balancer)
+// Trust the first proxy (the hosting load balancer)
 // Required for successful rate limiting behind a proxy
 app.set('trust proxy', 1);
 
@@ -114,7 +114,8 @@ const allowedOrigins = process.env.ALLOWED_ORIGINS
     ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim())
     : [
         'https://riven.rocks',
-        'https://riven-virid.vercel.app',
+        'https://rivenos.com',
+        'https://www.rivenos.com',
         'http://localhost:5173',
         'http://localhost:3000',
         'capacitor://localhost',
@@ -131,8 +132,7 @@ app.use(cors({
 
         const cleanOrigin = origin.replace(/\/$/, '');
         // RIV-015: match only the explicit allowlist (extend via ALLOWED_ORIGINS env).
-        // The previous `.endsWith('.vercel.app')` wildcard trusted every attacker-created
-        // *.vercel.app subdomain for credentialed requests.
+        // A wildcard on a shared hosting domain would trust every attacker-created subdomain.
         const isAllowed = allowedOrigins.some(o => cleanOrigin === o.replace(/\/$/, ''));
 
         if (isAllowed) {
@@ -149,7 +149,6 @@ app.use(cors({
 const helmetConnectSrc = [
     "'self'",
     ...allowedOrigins,
-    'https://*.vercel.app',
     'https://*.ingest.sentry.io',
     'https://*.ingest.us.sentry.io',
     'https://*.posthog.com',
