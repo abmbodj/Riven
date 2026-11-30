@@ -65,8 +65,8 @@ migration `20261129160000_xp_ledger_and_tutor_outcomes.sql`); `--legacy` still s
 
 XP amounts are fixed stand-ins (exam 8/10 -> 100, one tutor unit 50); the per-card unit
 selection is the real `planTutorAwards` logic, unit-tested in `server/test/tutor-xp-core.test.js`
-rather than modeled here. Forged `mock_exams` rows (a client can insert its own exam, then
-earn XP on it) are out of scope. Achievements, streaks,
+rather than modeled here. Forged `mock_exams` rows are impossible since migration 20261130130000
+(server-written only; `exam-xp-integrity` journey), so they are not modeled. Achievements, streaks,
 `study_sessions` rows and level-up toasts are not modeled. Statement atomicity is assumed
 (each PostgREST call is one statement under READ COMMITTED).
 

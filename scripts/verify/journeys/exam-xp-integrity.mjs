@@ -5,7 +5,7 @@ import { PASSWORD, SUPABASE } from '../lib/config.mjs';
 
 export const meta = {
   feature: 'mock-exams',
-  covers: 'Forged exam attempts earn no XP; real attempts are re-scored server-side; concurrent completes grant once; clients cannot reset xp_awarded/score',
+  covers: 'Clients cannot store or rewrite exams; forged exam attempts earn no XP; real attempts are re-scored server-side; concurrent completes grant once; clients cannot reset xp_awarded/score',
   doc: 'docs/features/mock-exams.md',
 };
 
@@ -89,6 +89,21 @@ export default async function ({ page, step, expect, signIn, sql }) {
     const forgedInsert = await insertAttempt({ exam_id: examId, score: 4, total: 4, xp_awarded: 999, answers: [] });
     const [row] = await sql('select xp_awarded from public.exam_attempts where id = $1', [forgedInsert]);
     expect(row.xp_awarded).toBeNull();
+  });
+
+  await step('clients cannot store or rewrite an exam (its answers decide XP), but can delete one', async () => {
+    const [{ id: userId }] = await sql("select id from public.users where email = 'student@riven.test'");
+    const forged = await fetch(`${SUPABASE.url}/rest/v1/mock_exams`, { method: 'POST', headers, body: JSON.stringify({ user_id: userId, title: 'forged', questions: [{ type: 'true_false', question: 'Yes?', correct_answer: 'true', marks: 100 }] }) });
+    expect(forged.ok).toBe(false);
+    const rewrite = await fetch(`${SUPABASE.url}/rest/v1/mock_exams?id=eq.${examId}`, { method: 'PATCH', headers, body: JSON.stringify({ questions: [] }) });
+    expect(rewrite.ok).toBe(false);
+    const [{ n }] = await sql("select jsonb_array_length(questions)::int as n from public.mock_exams where id = $1", [examId]);
+    expect(n).toBe(QUESTIONS.length);
+    const [{ id: spare }] = await sql("insert into public.mock_exams (user_id, title, questions) values ($1, 'spare', '[]'::jsonb) returning id", [userId]);
+    const del = await fetch(`${SUPABASE.url}/rest/v1/mock_exams?id=eq.${spare}`, { method: 'DELETE', headers });
+    expect(del.ok).toBe(true);
+    const [{ left }] = await sql('select count(*)::int as left from public.mock_exams where id = $1', [spare]);
+    expect(left).toBe(0);
   });
 
   await step('the dashboard shows the server-awarded XP', async () => {

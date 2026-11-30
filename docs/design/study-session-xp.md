@@ -158,5 +158,7 @@ signed-in student UPDATE/INSERT their own row and set `xp_total`/`level` directl
 `exam-complete` credits through `award_xp` (source `exam_attempt`); attempts credited before
 the ledger are backfilled into it without crediting again.
 
-Open: a client can still insert its own `mock_exams` row and earn exam XP on it (same shape
-as the forged-guide hole); not changed here.
+Closed 2026-11-30: clients could insert or rewrite their own `mock_exams` rows and earn exam
+XP on an exam whose answers they chose. Mock exams are now server-written only (migration
+`20261130130000_mock_exams_server_written.sql`; clients keep SELECT and DELETE), checked by
+the `exam-xp-integrity` journey.
