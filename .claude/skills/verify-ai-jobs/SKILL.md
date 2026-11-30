@@ -24,15 +24,21 @@ Exit 0 = matches baseline; 1 = new violation; 2 = a baseline violation is gone.
 
 Explicit-state BFS over a model where each step is one SQL statement or external event:
 
-- **Real code**: `shouldReclaimAudioJob` (`_shared/audioJobRecoveryCore.mjs`) decides
-  reclaims; `buildAiJobRetrySchedule` / `isRetryableAiJobError` (`_shared/aiJobRetryCore.mjs`)
-  decide retries.
-- **Worker** (`run-ai-job/index.ts` 56-144 + `processNoteEnhancementJob`): load, CAS claim,
-  then reporter writes. Reporter `persist` (`_shared/aiJobs.ts:360-411`) is a blind
-  `UPDATE ... WHERE id` of status and the worker's *local copy* of `result_payload`.
+- **Real code**: `planAiJobMaintenance` (`_shared/aiJobMaintenanceCore.mjs`) is the whole
+  cron decision per row (dispatch / reclaim / fail), built on `shouldReclaimAudioJob`
+  (`_shared/audioJobRecoveryCore.mjs`); `buildAiJobRetrySchedule` / `isRetryableAiJobError`
+  (`_shared/aiJobRetryCore.mjs`) decide worker retries.
+- **Worker** (`run-ai-job/index.ts` + `processNoteEnhancementJob`): load, claim (CAS on
+  `status='queued'` and `updated_at`, stamping `result_payload.claim_id`), then reporter
+  writes. Every reporter write (`createJobReporter` in `_shared/aiJobs.ts`) and the retry
+  re-queue match only `claim_id = ours AND status IN (running, streaming, saving)`; a write
+  that matches nothing stops the worker (`AI_JOB_OWNERSHIP_LOST`).
 - **Callback** (`deepgram-transcription-callback/index.ts` 75-181): read, token check, CAS
   `queued / transcript_ready` on the read status, trigger.
-- **Cron** (`retry-ai-jobs/index.ts` 209-277) as one atomic step.
+- **Cron** (`retry-ai-jobs/index.ts`) as one atomic step: the real `planAiJobMaintenance`
+  on the row, applied as a CAS on status/`updated_at`.
+- `retry_until` is NOT NULL with default created + 24 h (migration 20260903000000); the
+  model starts there. (The first model assumed NULL, which was wrong; see findings #5.)
 - Faults, one class per run: a worker killed between statements; a lost fire-and-forget
   dispatch; a duplicate callback. LLM step may 503. Time 0/21/42 min; time only advances
   when no worker is live (edge wall-clock limit). 3 worker invocations max.
@@ -49,22 +55,24 @@ Explicit-state BFS over a model where each step is one SQL statement or external
 
 ## Known findings (baseline.json)
 
-1. **Lost dispatch orphans a job forever** (`J5`, both kinds). `create-ai-job` inserts with
-   `retry_until = NULL` (245-265) and fires `run-ai-job` without awaiting. If that request is
-   lost, the cron's dispatch filter `.gt('retry_until', now)` never matches NULL and the
-   expiry filter neither; a user retry returns the existing queued job without
-   re-triggering it (`create-ai-job/index.ts:104-145`).
-2. **Non-enhancement jobs killed mid-run stay `running`/`streaming`/`saving` forever**
-   (`J5 | deck-generation`): the stale reclaim only selects `kind = 'note_enhancement'`.
-3. **Early Deepgram callback is overwritten** (`J1`, `J2`, `J3 | lecture-enhancement`).
-   The worker writes `awaiting_callback` *after* Deepgram accepts the audio
-   (`aiJobProcessors.ts:374-384`). If the callback runs in between, it re-queues the job
-   with the transcript; the worker's blind write then sets it back to `running /
-   awaiting_callback` (and can even rewrite a `completed` job if the second pass finished
-   first). The job then waits for the 20-min callback deadline and re-submits audio.
-4. **Reclaim renews the 24 h retry window and resets `attempt_count`** (`J4`):
-   `retry-ai-jobs/index.ts:233-235` and `create-ai-job/index.ts:115-121`, so a job that keeps
-   stalling is never failed by the expiry step.
+None. Fixed on 2026-11-30 (approved; the checker listed every entry under `baseline.fixed`):
+
+1. **Orphaned jobs** (`J5`, both kinds): the cron only looked at `note_enhancement` (and
+   only fired while one was pending), so a lost dispatch or a killed worker left deck,
+   guide and exam jobs queued or running forever. Now every kind is maintained: lost
+   dispatches are re-sent after 2 min, a generation job with no progress for 10 min fails
+   (never re-run), and the pg_cron predicate covers any pending job (migration
+   20261130110000).
+2. **Early Deepgram callback overwritten, zombie and resurrecting writes** (`J1`, `J2`,
+   `J3`): reporter writes are conditional on the worker's claim and a live status, and the
+   claim itself is a CAS on `updated_at`, so a worker can no longer overwrite the callback,
+   the cron or a newer worker.
+3. **Reclaim renewed the window** (`J4`): reclaims keep `retry_until` and `attempt_count`,
+   count `recovery.reclaim_count`, and fail after 5. `create-ai-job`'s user-triggered
+   reclaim uses the same update (and no longer discards a stored transcript).
+
+Mutation check: disabling the stalled-generation rule in `planAiJobMaintenance` brings back
+`J5 | deck-generation`.
 
 ## Scope and limits
 

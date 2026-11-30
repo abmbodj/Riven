@@ -349,6 +349,18 @@ export const ensureInternalJobAuth = (request: Request) => {
   }
 };
 
+export const LIVE_JOB_STATUSES = ['running', 'streaming', 'saving'] as const;
+export const AI_JOB_OWNERSHIP_LOST = 'AI_JOB_OWNERSHIP_LOST';
+
+const createJobOwnershipLostError = (jobId: string) => {
+  const error = new Error(`AI job ${jobId} was taken over by another writer`) as Error & { code?: string };
+  error.code = AI_JOB_OWNERSHIP_LOST;
+  return error;
+};
+
+export const isJobOwnershipLost = (error: unknown) =>
+  Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === AI_JOB_OWNERSHIP_LOST);
+
 export const createJobReporter = (admin: any, initialRow: AiJobRow) => {
   let currentRow: AiJobRow = {
     ...initialRow,
@@ -356,6 +368,9 @@ export const createJobReporter = (admin: any, initialRow: AiJobRow) => {
     result_payload: toRecord(initialRow.result_payload),
     error_payload: toRecord(initialRow.error_payload),
   };
+  // Set by run-ai-job's claim; reporters for rows without one (history rows) write as before.
+  const initialClaim = toRecord(initialRow.result_payload).claim_id;
+  const claimId = typeof initialClaim === 'string' ? initialClaim : null;
 
   const persist = async ({
     resultPatch,
@@ -388,7 +403,7 @@ export const createJobReporter = (admin: any, initialRow: AiJobRow) => {
       },
     };
 
-    const { error } = await admin
+    const query = admin
       .from('ai_jobs')
       .update({
         ...(patch.status !== undefined ? { status: patch.status } : {}),
@@ -405,8 +420,18 @@ export const createJobReporter = (admin: any, initialRow: AiJobRow) => {
         error_payload: currentRow.error_payload,
       })
       .eq('id', currentRow.id);
+    // A worker owns its job only while the row still carries its claim and is live. Once a
+    // callback, the cron or another worker has moved it on, this write matches nothing and
+    // the worker stops instead of overwriting their state (findings #6, J1/J2).
+    const { data: written, error } = claimId
+      ? await query
+        .eq('result_payload->>claim_id', claimId)
+        .in('status', [...LIVE_JOB_STATUSES])
+        .select('id')
+      : { data: null, error: (await query).error };
 
     if (error) throw error;
+    if (claimId && !written?.length) throw createJobOwnershipLostError(currentRow.id);
     return currentRow;
   };
 

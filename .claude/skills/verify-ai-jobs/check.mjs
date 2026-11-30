@@ -24,6 +24,8 @@ const ROOT = path.resolve(HERE, '../../..');
 const SHARED = path.join(ROOT, 'supabase/functions/_shared');
 const { shouldReclaimAudioJob, AUDIO_CALLBACK_WAIT_MS } = await import(pathToFileURL(path.join(SHARED, 'audioJobRecoveryCore.mjs')));
 const { buildAiJobRetrySchedule, isRetryableAiJobError } = await import(pathToFileURL(path.join(SHARED, 'aiJobRetryCore.mjs')));
+const { planAiJobMaintenance } = await import(pathToFileURL(path.join(SHARED, 'aiJobMaintenanceCore.mjs')));
+const LIVE = new Set(['running', 'streaming', 'saving']);
 
 const MIN = 60_000;
 const T0 = Date.UTC(2026, 10, 1);
@@ -36,12 +38,13 @@ const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 const PROVIDER_ERROR = Object.assign(new Error('fetch failed: upstream overloaded'), { status: 503 });
 
 // ---------- worker program: run-ai-job/index.ts + processNoteEnhancementJob ----------
-// Every write by the job reporter (aiJobs.ts:360-411 persist) is a blind UPDATE ... WHERE id
-// that writes status (if given) and the reporter's local copy of result_payload, so it
-// overwrites whatever another writer stored in result_payload.recovery since the claim.
+// Every reporter write (aiJobs.ts createJobReporter persist) is conditional: it matches only
+// while the row still carries this worker's claim_id and a live status. Otherwise it
+// matches nothing and the worker stops (AI_JOB_OWNERSHIP_LOST). The flags below record
+// any write that would still break ownership, finality or a stored transcript.
 function blindWrite(s, w, { status, stage, deadline, why }) {
     const db = s.db;
-    if (db.owner !== w.id) s.flags.zombie = s.flags.zombie || `worker ${w.id} wrote "${why}" while worker ${db.owner ?? '(none: job was re-queued)'} owns the job`;
+    if (db.owner !== w.id || !LIVE.has(db.status)) return false; // ownership lost: nothing written
     if (TERMINAL.has(db.status) && status && status !== db.status) s.flags.resurrect = s.flags.resurrect || `${db.status} job rewritten to ${status} by worker ${w.id} ("${why}")`;
     if (stage !== undefined) w.local.stage = stage;
     if (deadline !== undefined) w.local.deadline = deadline;
@@ -50,59 +53,62 @@ function blindWrite(s, w, { status, stage, deadline, why }) {
     }
     if (status) db.status = status;
     db.stage = w.local.stage; db.deadline = w.local.deadline; db.hb = w.local.hb; db.tokenGen = w.local.tokenGen;
-    db.lastWrite = s.now;
+    db.lastWrite = s.now; db.rev++;
+    return true;
 }
+const lost = (label) => [null, `${label} -> ownership lost (row moved on), worker stops`];
 
 const NOTE_STEPS = {
     // run-ai-job/index.ts:56-60 SELECT * FROM ai_jobs
-    LOAD: (s, w) => { w.local.snap = { status: s.db.status, nextAt: s.db.nextAt }; return ['CLAIM', 'SELECT ai_jobs row']; },
+    LOAD: (s, w) => { w.local.snap = { status: s.db.status, nextAt: s.db.nextAt, rev: s.db.rev }; return ['CLAIM', 'SELECT ai_jobs row']; },
     // 73-82 status guards; 84-94 claim: UPDATE SET status=running WHERE status='queued'
     CLAIM: (s, w) => {
         const snap = w.local.snap;
         if (TERMINAL.has(snap.status)) return [null, `skip: job already ${snap.status}`];
         if (snap.status !== 'queued') return [null, 'skip: already_claimed'];
         if (snap.nextAt != null && snap.nextAt > s.now) return [null, 'skip: retry_not_due'];
-        if (s.db.status !== 'queued') return [null, 'claim_lost (CAS failed)'];
-        s.db.status = 'running'; s.db.nextAt = null; s.db.owner = w.id; s.db.lastWrite = s.now;
+        // claim CAS: WHERE status='queued' AND updated_at=<read>; stamps result_payload.claim_id
+        if (s.db.status !== 'queued' || s.db.rev !== snap.rev) return [null, 'claim_lost (CAS failed)'];
+        s.db.status = 'running'; s.db.nextAt = null; s.db.owner = w.id; s.db.lastWrite = s.now; s.db.rev++;
         Object.assign(w.local, { stage: s.db.stage, deadline: s.db.deadline, hb: s.db.hb, tokenGen: s.db.tokenGen, attempts: s.db.attempts, retryUntil: s.db.retryUntil });
         return [s.kind === 'note_enhancement' ? 'ACCEPT' : 'DRAFT', 'claim: UPDATE status=running WHERE status=queued -> won'];
     },
     // aiJobProcessors.ts:1233 markRunning('accepted', 5); 1245 update('processing_media', 18, ...)
-    ACCEPT: (s, w) => { blindWrite(s, w, { status: 'running', why: 'markRunning accepted 5%' }); return ['P18', 'markRunning("accepted", 5%)']; },
-    P18: (s, w) => { blindWrite(s, w, { why: 'update 18% Preparing timestamped class transcript' }); return ['RECOVER', 'update(18% "Preparing timestamped class transcript")']; },
+    ACCEPT: (s, w) => (blindWrite(s, w, { status: 'running', why: 'markRunning accepted 5%' }) ? ['P18', 'markRunning("accepted", 5%)'] : lost('markRunning("accepted")')),
+    P18: (s, w) => (blindWrite(s, w, { why: 'update 18% Preparing timestamped class transcript' }) ? ['RECOVER', 'update(18% "Preparing timestamped class transcript")'] : lost('update(18%)')),
     // recoverDurableRecordingTranscript (aiJobProcessors.ts:250-386): 275 transcript_ready -> skip;
     // else 306-317 new callback token + markRunning(stage submitting, deadline now+20m)
     RECOVER: (s, w) => {
         if (w.local.stage === 'transcript_ready') return ['DRAFT', 'transcript already recovered: continue to drafting'];
         w.local.tokenGen = (s.tokenGens = Math.min(s.tokenGens + 1, 3));
         w.local.hb = s.now;
-        blindWrite(s, w, { status: 'running', stage: 'submitting', deadline: s.now + CALLBACK_WAIT_M, why: 'markRunning submitting_transcript 12%' });
+        if (!blindWrite(s, w, { status: 'running', stage: 'submitting', deadline: s.now + CALLBACK_WAIT_M, why: 'markRunning submitting_transcript 12%' })) return lost('markRunning(submitting)');
         return ['SUBMIT', 'markRunning(12%, recovery.stage=submitting_transcript, new token, deadline +20m)'];
     },
     // 361-373 submitDeepgramRecordingForCallback: Deepgram accepts and will POST the callback later
     SUBMIT: (s, w) => { s.callbacks.push({ gen: w.local.tokenGen, pc: 'READ', snap: null }); return ['AWAIT', 'Deepgram accepted audio (callback will arrive later)']; },
     // 374-384 markRunning(32%, stage awaiting_callback); returns { deferred: true }
-    AWAIT: (s, w) => { w.local.hb = s.now; blindWrite(s, w, { status: 'running', stage: 'awaiting_callback', why: 'markRunning awaiting_callback 32%' }); return [null, 'markRunning(32%, recovery.stage=awaiting_callback) and return deferred']; },
+    AWAIT: (s, w) => { w.local.hb = s.now; return blindWrite(s, w, { status: 'running', stage: 'awaiting_callback', why: 'markRunning awaiting_callback 32%' }) ? [null, 'markRunning(32%, recovery.stage=awaiting_callback) and return deferred'] : lost('markRunning(awaiting_callback)'); },
     // drafting / streaming (aiJobProcessors.ts:607 markStreaming); provider errors are possible
     DRAFT: (s, w, choice) => {
         if (choice === 'error') return ['ERROR', 'LLM provider returns 503'];
-        blindWrite(s, w, { status: 'streaming', why: 'markStreaming draft preview' });
-        return ['SAVE', 'markStreaming(draft preview)'];
+        return blindWrite(s, w, { status: 'streaming', why: 'markStreaming draft preview' }) ? ['SAVE', 'markStreaming(draft preview)'] : lost('markStreaming');
     },
-    SAVE: (s, w) => { blindWrite(s, w, { status: 'saving', why: 'markSaving' }); return ['DONE', 'markSaving(final_doc, note_persisted)']; },
-    DONE: (s, w) => { blindWrite(s, w, { status: 'completed', why: 'complete' }); s.db.owner = null; return [null, 'complete()']; },
+    SAVE: (s, w) => (blindWrite(s, w, { status: 'saving', why: 'markSaving' }) ? ['DONE', 'markSaving(final_doc, note_persisted)'] : lost('markSaving')),
+    DONE: (s, w) => { if (!blindWrite(s, w, { status: 'completed', why: 'complete' })) return lost('complete()'); s.db.owner = null; return [null, 'complete()']; },
     // run-ai-job/index.ts:106-144: retryable -> blind UPDATE to queued with backoff; else reporter.fail
     ERROR: (s, w) => {
         const sched = s.kind === 'note_enhancement' && isRetryableAiJobError(PROVIDER_ERROR)
             ? buildAiJobRetrySchedule({ createdAt: iso(0), retryUntil: iso(w.local.retryUntil), attemptCount: w.local.attempts, now: new Date(T0 + s.now * MIN) })
             : null;
         if (sched) {
-            if (s.db.owner !== w.id) s.flags.zombie = s.flags.zombie || `worker ${w.id} re-queued a job owned by ${s.db.owner ?? '(none)'}`;
-            if (TERMINAL.has(s.db.status)) s.flags.resurrect = s.flags.resurrect || `${s.db.status} job re-queued by worker ${w.id}`;
-            Object.assign(s.db, { status: 'queued', attempts: Math.min(sched.attemptCount, 3), nextAt: (Date.parse(sched.nextAttemptAt) - T0) / MIN, retryUntil: (Date.parse(sched.retryUntil) - T0) / MIN, owner: null, lastWrite: s.now });
+            // run-ai-job retry write: WHERE claim_id = ours AND status IN live
+            if (s.db.owner !== w.id || !LIVE.has(s.db.status)) return lost('retry re-queue');
+            Object.assign(s.db, { status: 'queued', attempts: Math.min(sched.attemptCount, 3), nextAt: (Date.parse(sched.nextAttemptAt) - T0) / MIN, retryUntil: (Date.parse(sched.retryUntil) - T0) / MIN, owner: null, lastWrite: s.now, rev: s.db.rev + 1 });
             return [null, `retry scheduled: queued, attempt_count=${sched.attemptCount}, next_attempt_at=+${Math.round((Date.parse(sched.nextAttemptAt) - T0) / MIN)}m`];
         }
-        blindWrite(s, w, { status: 'failed', why: 'reporter.fail' }); s.db.owner = null;
+        if (!blindWrite(s, w, { status: 'failed', why: 'reporter.fail' })) return lost('reporter.fail');
+        s.db.owner = null;
         return [null, 'reporter.fail -> failed'];
     },
 };
@@ -117,7 +123,7 @@ const CALLBACK_STEPS = {
         if (c.snap.stage === 'transcript_ready' || c.snap.status === 'completed') return '200 duplicate (97-99)';
         // 149-161 segments upsert + recording_sessions.state=transcript_ready; 163-181 CAS on the read status
         if (s.db.status !== c.snap.status) return `200 but CAS lost (status is ${s.db.status}, read ${c.snap.status}): transcript rows saved, job not re-queued`;
-        Object.assign(s.db, { status: 'queued', stage: 'transcript_ready', nextAt: s.now, hb: s.now, owner: null, lastWrite: s.now });
+        Object.assign(s.db, { status: 'queued', stage: 'transcript_ready', nextAt: s.now, hb: s.now, owner: null, lastWrite: s.now, rev: s.db.rev + 1 });
         s.flags.transcriptAccepted = true;
         if (!s.dispatch.includes('callback')) s.dispatch.push('callback');
         return 'segments saved; UPDATE status=queued, stage=transcript_ready WHERE status=<read>; triggerRunJob';
@@ -125,22 +131,31 @@ const CALLBACK_STEPS = {
 };
 
 // ---------- retry-ai-jobs cron (one invocation = one atomic step) ----------
+// The decision is the REAL planAiJobMaintenance; applying it is a CAS on status/updated_at.
 function cron(s) {
     const db = s.db; const notes = [];
-    // 209-249 stale reclaim of note_enhancement running/streaming/saving with updated_at < now-5m
-    if (s.kind === 'note_enhancement' && ['running', 'streaming', 'saving'].includes(db.status) && s.now - db.lastWrite >= 5) {
-        const candidate = { status: db.status, updated_at: iso(db.lastWrite), result_payload: { recovery: { version: 1, stage: db.stage, heartbeat_at: iso(db.hb), callback_deadline_at: iso(db.deadline) } } };
-        const d = shouldReclaimAudioJob(candidate, new Date(T0 + s.now * MIN));
-        if (d.reclaim) {
-            Object.assign(db, { status: 'queued', stage: db.stage === 'awaiting_callback' ? 'verifying' : db.stage || 'verifying', nextAt: s.now, retryUntil: s.now + DAY_M, attempts: 0, hb: s.now, owner: null, lastWrite: s.now });
-            if (!s.dispatch.includes('cron')) s.dispatch.push('cron'); notes.push(`reclaimed (${d.reason}): queued, attempt_count=0, retry_until=now+24h`);
-        }
+    if (TERMINAL.has(db.status)) return notes;
+    const row = {
+        kind: s.kind, status: db.status, created_at: iso(0), updated_at: iso(db.lastWrite),
+        next_attempt_at: iso(db.nextAt), retry_until: iso(db.retryUntil), attempt_count: db.attempts,
+        result_payload: { recovery: { version: 1, stage: db.stage, heartbeat_at: iso(db.hb), callback_deadline_at: iso(db.deadline), reclaim_count: db.reclaims } },
+    };
+    const plan = planAiJobMaintenance(row, new Date(T0 + s.now * MIN));
+    if (!plan) return notes;
+    const minutes = (v) => (v == null ? null : (Date.parse(v) - T0) / MIN);
+    if (plan.action === 'fail') {
+        db.status = 'failed'; db.owner = null; db.lastWrite = s.now; db.rev++;
+        notes.push(`failed (${plan.reason})`);
+    } else if (plan.action === 'reclaim') {
+        const rec = plan.update.result_payload.recovery;
+        Object.assign(db, { status: 'queued', stage: rec.stage, reclaims: Math.min(rec.reclaim_count, 9), nextAt: s.now, retryUntil: minutes(plan.update.retry_until), hb: s.now, owner: null, lastWrite: s.now, rev: db.rev + 1 });
+        if (!s.dispatch.includes('cron')) s.dispatch.push('cron');
+        notes.push(`reclaimed (${plan.reason}): queued, attempt_count=${db.attempts}, retry_until=+${db.retryUntil}m, reclaim_count=${db.reclaims}`);
+    } else {
+        if (plan.update?.retry_until) { db.retryUntil = minutes(plan.update.retry_until); db.lastWrite = s.now; db.rev++; }
+        if (!s.dispatch.includes('cron')) s.dispatch.push('cron');
+        notes.push(`dispatched (${plan.reason})`);
     }
-    const retryKind = s.kind === 'note_enhancement' || s.kind === 'source_ingest';
-    // 250-262 expiry: queued AND next_attempt_at NOT NULL AND retry_until <= now
-    if (retryKind && db.status === 'queued' && db.nextAt != null && db.retryUntil != null && db.retryUntil <= s.now) { db.status = 'failed'; notes.push('expired -> failed'); }
-    // 264-277 dispatch: queued AND next_attempt_at <= now AND retry_until > now (NULL retry_until never matches)
-    else if (retryKind && db.status === 'queued' && db.nextAt != null && db.nextAt <= s.now && db.retryUntil != null && db.retryUntil > s.now && !notes.length) { if (!s.dispatch.includes('cron')) s.dispatch.push('cron'); notes.push('dispatched queued retry'); }
     return notes;
 }
 
@@ -164,7 +179,8 @@ function initState(sc) {
     return {
         kind: sc.kind, now: 0, tokenGens: 0, workersSpawned: 0,
         // create-ai-job/index.ts:245-265 insert (status queued, next_attempt_at now, retry_until NULL) + triggerRunAiJob
-        db: { status: 'queued', stage: null, attempts: 0, retryUntil: null, nextAt: 0, lastWrite: 0, hb: null, deadline: null, tokenGen: 0, owner: null },
+        // retry_until = created + 24 h (fixed window)
+        db: { status: 'queued', stage: null, attempts: 0, retryUntil: DAY_M, nextAt: 0, lastWrite: 0, hb: null, deadline: null, tokenGen: 0, owner: null, rev: 0, reclaims: 0 },
         workers: [], callbacks: [], dispatch: ['create-ai-job'],
         faults: { kill: 0, lostDispatch: 0, dupCallback: 0, ...sc.faults },
         flags: {},
@@ -218,6 +234,7 @@ function* successors(s0, sc) {
 
 const INVARIANTS = {
     'J1-single-owner': { says: 'No worker writes to a job after another worker (or the callback/cron) took it over.', check: (s) => s.flags.zombie },
+    // Writes are conditional on ownership, so a zombie write cannot happen; the flag stays for --legacy-style mutations.
     'J2-terminal-is-final': { says: 'A completed or failed job never changes status again.', check: (s) => s.flags.resurrect },
     'J3-transcript-never-discarded': { says: 'Once the Deepgram callback stored the transcript (stage transcript_ready), no writer moves recovery.stage back.', check: (s) => s.flags.lostTranscript },
     'J4-retry-window-bounded': { says: 'retry_until never moves past created_at + 24 h, so a failing job eventually fails.', check: (s) => (s.db.retryUntil != null && s.db.retryUntil > DAY_M ? `retry_until renewed to created+${Math.round(s.db.retryUntil / 60)}h (attempt_count reset to ${s.db.attempts})` : null) },
@@ -269,7 +286,7 @@ const found = violations.map((v) => `${v.id} | ${v.scenario}`).sort();
 const baseline = JSON.parse(readFileSync(path.join(HERE, 'baseline.json'), 'utf8')).knownViolations;
 const summary = {
     checker: 'verify-ai-jobs',
-    realCode: ['_shared/audioJobRecoveryCore.mjs shouldReclaimAudioJob', '_shared/aiJobRetryCore.mjs buildAiJobRetrySchedule, isRetryableAiJobError'],
+    realCode: ['_shared/aiJobMaintenanceCore.mjs planAiJobMaintenance (the whole cron decision)', '_shared/audioJobRecoveryCore.mjs shouldReclaimAudioJob', '_shared/aiJobRetryCore.mjs buildAiJobRetrySchedule, isRetryableAiJobError'],
     model: 'create-ai-job, run-ai-job, retry-ai-jobs, deepgram-transcription-callback, aiJobs.ts reporter, aiJobProcessors.ts processNoteEnhancementJob (one step per SQL statement, cites lines)',
     bound: `${MAX_WORKERS} worker invocations, time 0/21/42 min, one fault class per run (none | 1 killed worker | 1 lost dispatch | 1 duplicate Deepgram callback), LLM step may return 503; every interleaving`,
     statesExplored: states,

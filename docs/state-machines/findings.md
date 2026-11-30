@@ -48,12 +48,12 @@ states. For the replay-scheduler checkers (Stripe, groups), it counts complete s
 | 2 | Unlimited XP (breaks a security invariant) | Student resets `xp_awarded` / `study_state` via PostgREST and replays | model | `X1 \| exam-replay-after-reset` — **exam path fixed** (server scoring + trigger 20261129130000, `exam-xp-integrity`); `X1 \| tutor-replay-after-reset` **fixed** by the XP ledger (docs/design/study-session-xp.md, `tutor-xp-integrity`) |
 | 3 | UI stuck after notes are done | Note-enhancement rail stuck on the last active snapshot | model | `U1` — **fixed** (restore effect runs once per note; 22 → 0 re-queries per enhancement in `audio-to-notes`) |
 | 4 | Lifetime buyer ends Free | Late subscription checkout overwrites lifetime | confirmed | `S1`/`S2 \| upgrade-to-lifetime` — **fixed** (`preserveLifetime` atomic guard; `stripe-webhook` journey) |
-| 5 | Job never finishes | Lost dispatch, or killed non-lecture job, orphaned forever | model | `J5` |
-| 6 | 20+ min delay, audio transcribed twice | Early Deepgram callback overwritten | model | `J1`, `J2`, `J3` |
+| 5 | Job never finishes | Lost dispatch, or killed non-lecture job, orphaned forever | model | `J5` — **fixed** (`aiJobMaintenanceCore`, cron for all kinds; `ai-job-recovery`) |
+| 6 | 20+ min delay, audio transcribed twice | Early Deepgram callback overwritten | model | `J1`, `J2`, `J3` — **fixed** (claim-conditional reporter writes) |
 | 7 | Double XP, lost XP | Duplicate exam-complete, read-modify-write of xp_total, crash between mark and credit | model | `X1 \| *-duplicate-*`, `X2`, `X3` — **fixed** (`award_xp` ledger; `verify-xp-awards --legacy` shows the old behavior) |
 | 8 | Recording row says paused/recording after enhancement | Unordered fire-and-forget session updates; writers break the declared table | confirmed (R1 spec) / model (R2 races) | `R1`, `R2` |
 | 9 | Group with members but no admin; sole admin can never leave | Concurrent admin leave/remove; no promote endpoint | confirmed | `G1`, `G5` — **fixed** (locked `group_leave`/`group_remove_member`; sole admin leaving promotes the oldest member; `group-integrity`) |
-| 10 | Failing job never expires | Reclaim renews `retry_until` and resets `attempt_count` | confirmed | `J4` |
+| 10 | Failing job never expires | Reclaim renews `retry_until` and resets `attempt_count` | confirmed | `J4` — **fixed** (window kept, reclaims counted and capped) |
 | 11 | "Notes enhanced" toast shown twice | Re-tracking clears `locallyResolvedEnhancementJobsRef` | model | `U3` — **fixed** with #3 |
 | 12 | "Joined" a deleted group; 500 errors | Join races the last leave; double-tap join | confirmed | `G2`, `G3` — **fixed** (locked `group_join`, ON CONFLICT; `group-integrity`) |
 | 13 | Answer counted after the cram session ended | Check-then-upsert | confirmed | `G4` — **fixed** (session-active trigger on `cram_responses`; `group-integrity`) |
@@ -281,8 +281,11 @@ read-then-write), returning `checkout-kept-lifetime`. The RevenueCat P3 variant 
 
 **Where**:
 
-- `create-ai-job/index.ts:245-265` inserts the job with `retry_until = NULL`. It then
-  calls `triggerRunAiJob` (20-44), which starts `run-ai-job` without awaiting it.
+- `create-ai-job/index.ts:245-265` inserts the job and calls `triggerRunAiJob` (20-44),
+  which starts `run-ai-job` without awaiting it. **Correction (2026-11-30):** `retry_until`
+  is NOT NULL with default `now() + 24h` (migration 20260903000000, same in production),
+  so the "NULL never matches" part below was wrong. The orphan was real for every
+  non-lecture kind, which the cron never looked at.
 - `retry-ai-jobs/index.ts:264-273` only dispatches rows that match
   `.gt('retry_until', now)`, and a NULL `retry_until` never matches. It only expires rows
   that match `.lte('retry_until', now)`, which NULL does not match either.
@@ -317,6 +320,9 @@ Deck generation is killed mid-run. The same happens in `streaming` and `saving`.
   both cron filters.
 - Extend the stale reclaim to every job kind, or add a simpler rule: a `running` job with
   no heartbeat for 10 minutes becomes `failed`.
+
+**Status: fixed (2026-11-30)** with the simpler rule plus lost-dispatch re-sends for every
+kind (`_shared/aiJobMaintenanceCore.mjs`, migration 20261130110000).
 
 ### 6. Early Deepgram callback is overwritten (model)
 
@@ -360,6 +366,10 @@ call back within about a second, and the window is one DB round trip.
 already known at that point. Alternatively, make reporter writes conditional (on the
 expected status, plus a `recovery.version` or `updated_at` check) and stop the worker when
 the row has moved on.
+
+**Status: fixed (2026-11-30)** with the second option: claims stamp
+`result_payload.claim_id` (CAS on `updated_at`), and every reporter write requires that
+claim and a live status, else the worker stops (`AI_JOB_OWNERSHIP_LOST`).
 
 ### 7. Double XP, lost XP, crash between mark and credit (model)
 

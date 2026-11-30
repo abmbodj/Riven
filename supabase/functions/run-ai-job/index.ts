@@ -1,6 +1,6 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
 
-import { createJobReporter, ensureInternalJobAuth, normalizeAiJobError } from '../_shared/aiJobs.ts';
+import { createJobReporter, ensureInternalJobAuth, isJobOwnershipLost, LIVE_JOB_STATUSES, normalizeAiJobError } from '../_shared/aiJobs.ts';
 import { buildAiJobRetrySchedule, isRetryableAiJobError } from '../_shared/aiJobRetryCore.mjs';
 import { getCorsHeaders, jsonResponse, normalizeRequestError } from '../_shared/http.ts';
 import { processAiJob } from '../_shared/aiJobProcessors.ts';
@@ -87,9 +87,14 @@ serve(async (request) => {
         status: 'running',
         started_at: job.started_at || new Date().toISOString(),
         next_attempt_at: null,
+        // Ownership stamp checked by every later write of this worker (createJobReporter).
+        result_payload: { ...(job.result_payload || {}), claim_id: crypto.randomUUID() },
       })
       .eq('id', job.id)
       .eq('status', 'queued')
+      // Nothing may have changed since our read: the callback may have stored a transcript
+      // in result_payload, which this write would otherwise overwrite with the stale copy.
+      .eq('updated_at', job.updated_at)
       .select('*')
       .maybeSingle();
     if (claimError) throw claimError;
@@ -104,6 +109,10 @@ serve(async (request) => {
         redispatchJob(job.id);
       }
     } catch (error) {
+      if (isJobOwnershipLost(error)) {
+        // Another writer owns the job now (callback, cron reclaim, newer worker): stop quietly.
+        return jsonResponse({ ok: true, skipped: true, reason: 'ownership_lost' }, { status: 200 }, request);
+      }
       const retrySchedule = (job.kind === 'note_enhancement' || job.kind === 'source_ingest') && isRetryableAiJobError(error)
         ? buildAiJobRetrySchedule({
           createdAt: job.created_at,
@@ -114,7 +123,7 @@ serve(async (request) => {
       if (retrySchedule) {
         const normalized = normalizeAiJobError(error);
         const isInvalidOutput = normalized.code === 'AI_OUTPUT_INVALID';
-        const { error: retryError } = await admin
+        const { data: requeued, error: retryError } = await admin
           .from('ai_jobs')
           .update({
             status: 'queued',
@@ -131,15 +140,23 @@ serve(async (request) => {
               next_attempt_at: retrySchedule.nextAttemptAt,
             },
           })
-          .eq('id', job.id);
+          .eq('id', job.id)
+          .eq('result_payload->>claim_id', job.result_payload?.claim_id ?? '')
+          .in('status', [...LIVE_JOB_STATUSES])
+          .select('id');
         if (retryError) throw retryError;
+        if (!requeued?.length) {
+          return jsonResponse({ ok: true, skipped: true, reason: 'ownership_lost' }, { status: 200 }, request);
+        }
         return jsonResponse({
           ok: true,
           retryScheduled: true,
           nextAttemptAt: retrySchedule.nextAttemptAt,
         }, { status: 202 }, request);
       }
-      await createJobReporter(admin, job).fail(error);
+      await createJobReporter(admin, job).fail(error).catch((failError: unknown) => {
+        if (!isJobOwnershipLost(failError)) throw failError;
+      });
       throw error;
     }
 
