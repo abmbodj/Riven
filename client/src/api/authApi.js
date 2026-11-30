@@ -51,6 +51,7 @@ export * from './audioNotesApi';
 export * from './studyApi';
 export * from './sharingApi';
 export * from './heartsApi';
+export * from './billingApi';
 import { getSafeStorage } from '../lib/authPersistence';
 import {
     DEPRECATED_DEFAULT_THEME_NAMES,
@@ -3357,24 +3358,4 @@ export const resetPassword = async (token, password) => {
 
 // Hearts: ./heartsApi.ts (RIV-025).
 
-// Owner: Simulate Free Tier toggle
-export const toggleSimulateFree = async () => {
-    return edgeFunctionFetch('simulate-free', { method: 'POST' });
-};
-
-// ============ REFERRALS API ============
-export const getReferralInfo = () =>
-    edgeFunctionFetch('referrals', { method: 'GET', query: { action: 'me' } });
-
-export const applyReferralCode = (code) =>
-    edgeFunctionFetch('referrals', { method: 'POST', body: { action: 'apply', code } });
-
-export const checkReferralQualification = () =>
-    edgeFunctionFetch('referrals', { method: 'POST', body: { action: 'check-qualification' } });
-
-// ============ STRIPE API ============
-export const createStripeCheckoutSession = ({ priceId, isSubscription }) =>
-    edgeFunctionFetch('create-checkout', { method: 'POST', body: { priceId, isSubscription } });
-
-export const createStripePortalSession = () =>
-    edgeFunctionFetch('create-portal', { method: 'POST' });
+// Billing, referrals, simulate-free: ./billingApi.ts (RIV-025).
