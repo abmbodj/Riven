@@ -121,7 +121,7 @@ function makeRuntime(world, sched, faultBudget, log) {
     const pick = (u) => ({ id: u.id, email: u.email, role: u.role, simulate_free_tier: u.simulate_free_tier, subscription_tier: u.subscription_tier, subscription_expires_at: u.subscription_expires_at });
     // Mirrors supabase/functions/stripe-webhook/index.ts:73-206 (one SQL statement each).
     const persistenceFor = (who) => ({
-        updateUserFromCheckout: (p) => op(who, `UPDATE users SET tier=${p.tier}${p.preserveLifetime ? " WHERE tier <> 'lifetime'" : ''}`, () => { // 74-112: update by id, atomic lifetime guard for supporter checkouts
+        updateUserFromCheckout: (p) => op(who, `UPDATE users SET tier=${p.tier}${p.preserveLifetime ? " WHERE tier IS NULL OR tier <> 'lifetime'" : ''}`, () => { // 74-112: update by id, atomic lifetime guard for supporter checkouts
             if (p.preserveLifetime && db.user.subscription_tier === 'lifetime') return 'kept-lifetime';
             Object.assign(db.user, { subscription_tier: p.tier, stripe_customer_id: p.stripeCustomerId, stripe_subscription_id: p.stripeSubscriptionId, subscription_expires_at: p.expiresAt ?? null });
             return true;

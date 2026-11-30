@@ -108,4 +108,11 @@ export default async function ({ page, step, expect, signIn, sql }) {
     const [{ status }] = await sql("select status from public.stripe_processed_events where event_id = 'evt_checkout_killed'");
     expect(status).toBe('done');
   });
+
+  await step('a paying user with no tier (NULL) is upgraded by checkout', async () => {
+    await sql("update public.users set subscription_tier = null, stripe_customer_id = null where id = $1", [userId]);
+    const res = await deliver({ ...checkout, id: 'evt_checkout_null_tier' });
+    expect(res.status).toBe(200);
+    expect((await billing()).subscription_tier).toBe('supporter');
+  });
 }

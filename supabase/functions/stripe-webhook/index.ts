@@ -123,8 +123,10 @@ const persistence = {
         subscription_expires_at: expiresAt ?? null,
       })
       .eq('id', userId);
-    // Atomic guard: the row is only updated when it is not lifetime.
-    if (preserveLifetime) update = update.neq('subscription_tier', 'lifetime');
+    // Atomic guard: the row is only updated when it is not lifetime. The column is nullable,
+    // and `tier <> 'lifetime'` is NULL (not true) for a NULL tier, so NULL must be allowed
+    // explicitly or a paying user with no tier would never be upgraded.
+    if (preserveLifetime) update = update.or('subscription_tier.is.null,subscription_tier.neq.lifetime');
     const { data, error } = await update.select('id').maybeSingle();
 
     if (error) throw error;
