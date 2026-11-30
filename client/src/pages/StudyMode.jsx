@@ -224,10 +224,13 @@ export default function StudyMode() {
     // (which used to save a partial session and then the cumulative one again).
     const incrementStreakRef = useRef(incrementStreak);
     useEffect(() => { incrementStreakRef.current = incrementStreak; }, [incrementStreak]);
+    // What has already been saved this run; Restart / Fresh start reset it with the counters.
+    const savedProgressRef = useRef({ studied: 0, correct: 0, duration: 0, streak: false });
     useEffect(() => {
         const currentId = id;
-        const saved = { studied: 0, correct: 0, duration: 0, streak: false };
+        savedProgressRef.current = { studied: 0, correct: 0, duration: 0, streak: false };
         const flush = () => {
+            const saved = savedProgressRef.current;
             const { cardsStudied, cardsCorrect, activeDurationSeconds } = sessionDataRef.current;
             const studied = cardsStudied - saved.studied;
             if (studied <= 0) return;
@@ -453,6 +456,7 @@ export default function StudyMode() {
     const showSessionComplete = isSessionComplete || (!spacedRepetitionMode && isLastCard && isFlipped);
 
     const handleRestart = () => {
+        savedProgressRef.current = { ...savedProgressRef.current, studied: 0, correct: 0, duration: 0 };
         if (navigationTimeoutRef.current) {
             clearTimeout(navigationTimeoutRef.current);
         }
@@ -472,6 +476,7 @@ export default function StudyMode() {
     };
 
     const handleFreshStart = () => {
+        savedProgressRef.current = { ...savedProgressRef.current, studied: 0, correct: 0, duration: 0 };
         const now = Date.now();
         clearPersistedSession();
         const sortedCards = sortForStudy(cards);

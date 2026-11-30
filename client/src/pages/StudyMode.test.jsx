@@ -270,4 +270,40 @@ describe('StudyMode', () => {
     await act(async () => { view.unmount(); await Promise.resolve(); });
     expect(api.saveStudySession).toHaveBeenCalledTimes(1);
   });
+
+  it('saves a run started with Start fresh after an earlier pagehide save', async () => {
+    vi.setSystemTime(new Date('2026-03-10T10:00:00.000Z'));
+    window.localStorage.setItem('riven-study-session:42', JSON.stringify({
+      currentIndex: 1,
+      isShuffled: false,
+      spacedRepetitionMode: true,
+      cardsStudied: 3,
+      cardsCorrect: 2,
+      activeDurationSeconds: 120,
+      startedAt: new Date('2026-03-10T09:00:00.000Z').getTime(),
+      cardOrder: ['1', '2'],
+    }));
+    const view = render(
+      <MemoryRouter initialEntries={['/study/42']}>
+        <Routes>
+          <Route path="/study/:id" element={<StudyMode />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    expect(api.saveStudySession).toHaveBeenCalledTimes(1);
+
+    // The counters drop back to 0; the save baseline has to drop with them, or this run's
+    // first 3 cards would be swallowed by the earlier save.
+    fireEvent.click(screen.getAllByRole('button', { name: /start fresh/i })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /spaced repetition off/i }));
+    fireEvent.click(screen.getByText('Front 1'));
+    fireEvent.click(screen.getByRole('button', { name: /easy/i }));
+    await act(async () => { await Promise.resolve(); });
+
+    await act(async () => { view.unmount(); await Promise.resolve(); });
+    expect(api.saveStudySession).toHaveBeenCalledTimes(2);
+    expect(api.saveStudySession).toHaveBeenLastCalledWith('42', 1, 1, expect.any(Number), 'study');
+  });
 });
