@@ -37,3 +37,10 @@ call threw (swallowed by the update chain) and `started_at` stayed null while th
 still passed. Rerunning gave the right result. Journeys now assert the side effect
 (`audio-to-notes` checks `started_at`); when a DB result looks wrong right after an edit,
 rerun before debugging.
+
+## 18. Failing a passed step because its evidence screenshot failed
+
+`billing-paywall` flaked with `Page.captureScreenshot: Unable to capture screenshot` on the
+step that ends by redirecting to Stripe checkout: the post-step screenshot ran mid-navigation.
+The harness now retries the capture once and records `screenshot: null` instead of failing a
+step whose assertions passed. Don't "fix" this with longer journey waits.

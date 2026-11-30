@@ -89,8 +89,12 @@ export async function runJourney(name, journey, { viewport = { width: 1440, heig
     const shot = path.join(evidenceDir, `${String(steps.length + 1).padStart(2, '0')}-${slug(stepName)}.png`);
     try {
       await fn();
-      await page.screenshot({ path: shot, fullPage: false });
-      steps.push({ name: stepName, ok: true, ms: Date.now() - started, screenshot: path.relative(evidenceDir, shot) });
+      // The evidence shot must not fail a step that passed: a step that ends on a navigation
+      // (e.g. the redirect to Stripe checkout) can make Chromium refuse a capture mid-load.
+      const captured = await page.screenshot({ path: shot, fullPage: false })
+        .catch(() => page.waitForTimeout(500).then(() => page.screenshot({ path: shot, fullPage: false })))
+        .then(() => true, () => false);
+      steps.push({ name: stepName, ok: true, ms: Date.now() - started, screenshot: captured ? path.relative(evidenceDir, shot) : null });
     } catch (error) {
       const failShot = path.join(evidenceDir, `FAILED-${path.basename(shot)}`);
       await page.screenshot({ path: failShot, fullPage: false }).catch(() => {});
