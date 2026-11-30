@@ -47,6 +47,9 @@ serve(async (request) => {
       admin.from('ai_jobs').select(COLUMNS)
         .in('status', ['queued', 'running', 'streaming', 'saving'])
         .lt('updated_at', new Date(nowDate.getTime() - LOST_DISPATCH_MS).toISOString())
+        // A queued retry scheduled for later needs nothing until it is due or its window
+        // closes; left in, a backlog of them would fill the batch and starve stuck jobs.
+        .or(`status.neq.queued,next_attempt_at.is.null,next_attempt_at.lte.${now},retry_until.lte.${now}`)
         .order('updated_at', { ascending: true })
         .limit(100),
       admin.from('ai_jobs').select(COLUMNS)
