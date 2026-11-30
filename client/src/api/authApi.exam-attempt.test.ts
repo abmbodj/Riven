@@ -28,7 +28,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   authApi.setToken('legacy-token');
-  globalThis.fetch = vi.fn().mockResolvedValue(jsonResponse({ id: 42, email: 'student@example.com' })) as unknown as typeof fetch;
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ id: 42, email: 'student@example.com' })));
 });
 
 describe('createExamAttempt', () => {
