@@ -6,6 +6,7 @@ import { checkRateLimit } from '../_shared/rateLimit.ts';
 import { getSupabaseAdmin } from '../_shared/supabaseAdmin.ts';
 import { levelFromXp } from '../_shared/leveling.mjs';
 import { scoreAttempt } from '../_shared/examScoringCore.mjs';
+import { raiseStudyLevel } from '../_shared/studyLevel.ts';
 
 // XP for an exam is recomputed server-side: the attempt's answers are re-scored against the
 // caller's own stored exam (examScoringCore), and the client's score/total are overwritten.
@@ -129,11 +130,12 @@ serve(async (request) => {
     const level = levelFromXp(xpTotal);
     const previousLevel = levelFromXp(xpTotal - awarded);
     if (awarded > 0) {
-      const { error: levelError } = await admin
+      const { error: studiedError } = await admin
         .from('study_user_stats')
-        .update({ level, last_study_at: new Date().toISOString() })
+        .update({ last_study_at: new Date().toISOString() })
         .eq('user_id', authUser.id);
-      if (levelError) throw levelError;
+      if (studiedError) throw studiedError;
+      await raiseStudyLevel(admin, authUser.id, level);
     }
 
     return jsonResponse({

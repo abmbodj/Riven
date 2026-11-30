@@ -90,6 +90,9 @@ export default async function ({ page, step, expect, signIn, sql }) {
     expect(granted.length).toBe(1);
     expect(granted[0].xpEarned).toBe(120);
     expect(await xpTotal()).toBe(before + 120);
+    // 50 + 120 = 170 XP crosses the 120 XP level line; the level write only ever raises it.
+    const [{ level }] = await sql("select level from public.study_user_stats s join public.users u on u.id = s.user_id where u.email = 'student@riven.test'");
+    expect(level).toBe(2);
   });
 
   await step('resetting xp_awarded or score through PostgREST is refused', async () => {

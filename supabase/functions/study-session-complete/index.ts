@@ -12,6 +12,7 @@ import {
 } from '../_shared/studyGuideCore.mjs';
 import { levelFromXp } from '../_shared/leveling.mjs';
 import { planTutorAwards } from '../_shared/tutorXpCore.mjs';
+import { raiseStudyLevel } from '../_shared/studyLevel.ts';
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
@@ -357,14 +358,14 @@ serve(async (request) => {
     const { error: statsUpsertError } = await admin
       .from('study_user_stats')
       .upsert({
-        // xp_total is owned by award_xp; never written here.
+        // xp_total is owned by award_xp, and level only rises (raiseStudyLevel).
         user_id: authUser.id,
-        level: nextLevel,
         last_study_at: nowIso,
         sessions_completed: nextSessionsCompleted,
         topics_mastered: topicsMastered,
       }, { onConflict: 'user_id' });
     if (statsUpsertError) throw statsUpsertError;
+    await raiseStudyLevel(admin, authUser.id, nextLevel);
 
     const { data: userRow, error: userRowError } = await admin
       .from('users')
