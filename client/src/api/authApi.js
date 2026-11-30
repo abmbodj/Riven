@@ -5,6 +5,11 @@ import { safeFetchObject } from './core/safeFetch';
 import { getAppUserId, registerCurrentUserLoader } from './core/appUser';
 import { getClasses } from './classesApi';
 import {
+    normalizeWeeklySummaryTimeZone,
+    getTimeZoneDateKey,
+    buildWeeklyBreakdownTemplate,
+} from './core/timeZone';
+import {
     applyAuthPersistenceOption,
     authFetch,
     buildAuthRedirectUrl,
@@ -44,6 +49,7 @@ export * from './notesApi';
 export * from './examsApi';
 export * from './aiApi';
 export * from './audioNotesApi';
+export * from './studyApi';
 import { getSafeStorage } from '../lib/authPersistence';
 import {
     DEPRECATED_DEFAULT_THEME_NAMES,
@@ -722,62 +728,6 @@ const isValidProfileUsername = (username) => (
     && /^[a-zA-Z0-9_]+$/.test(username)
 );
 
-const normalizeWeeklySummaryTimeZone = (timeZone) => {
-    const normalized = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : 'UTC';
-
-    try {
-        new Intl.DateTimeFormat('en-US', { timeZone: normalized }).format(new Date());
-        return normalized;
-    } catch {
-        return 'UTC';
-    }
-};
-
-const getDatePartsInTimeZone = (date, timeZone) => {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-        timeZone,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-    });
-
-    const parts = formatter.formatToParts(date);
-    return {
-        year: parts.find((part) => part.type === 'year')?.value || '1970',
-        month: parts.find((part) => part.type === 'month')?.value || '01',
-        day: parts.find((part) => part.type === 'day')?.value || '01',
-    };
-};
-
-const getTimeZoneDateKey = (date, timeZone) => {
-    const parts = getDatePartsInTimeZone(date, timeZone);
-    return `${parts.year}-${parts.month}-${parts.day}`;
-};
-
-const buildWeeklyBreakdownTemplate = (timeZone, now = new Date()) => {
-    const todayParts = getDatePartsInTimeZone(now, timeZone);
-    const anchorDate = new Date(Date.UTC(
-        Number(todayParts.year),
-        Number(todayParts.month) - 1,
-        Number(todayParts.day),
-    ));
-
-    return Array.from({ length: 7 }, (_, index) => {
-        const date = new Date(anchorDate);
-        date.setUTCDate(anchorDate.getUTCDate() - (6 - index));
-        const isoDate = date.toISOString().slice(0, 10);
-
-        return {
-            date: isoDate,
-            day: date.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }),
-            cards: 0,
-            minutes: 0,
-            studied: false,
-            is_today: index === 6,
-        };
-    });
-};
-
 // Folders, tags: ./organizeApi.ts. Classes, assignments, schedule, calendar sources and
 // Canvas: ./classesApi.ts (RIV-025); re-exported at the top of this file.
 
@@ -788,79 +738,7 @@ const buildWeeklyBreakdownTemplate = (timeZone, now = new Date()) => {
 
 // Classroom audio notes v2: ./audioNotesApi.ts (RIV-025); re-exported at the top of this file.
 
-// --- Study Guides (PostgREST) ---
-
-export const getStudyGuides = async (classId) => {
-    let query = supabase.from('study_guides').select('*').order('updated_at', { ascending: false });
-    if (classId) query = query.eq('class_id', classId);
-    const { data, error } = await query;
-    if (error) _sbThrow(error);
-    return data || [];
-};
-
-export const getStudyGuide = async (id) => {
-    const { data, error } = await supabase
-        .from('study_guides')
-        .select('*')
-        .eq('id', id)
-        .single();
-    if (error) _sbThrow(error);
-    return data;
-};
-
-export const updateStudyGuide = async (id, updates) => {
-    const payload = {};
-    if (updates.title !== undefined) payload.title = updates.title;
-    if (updates.content !== undefined) payload.content = updates.content;
-    if (updates.guide_data !== undefined) payload.guide_data = updates.guide_data;
-    if (updates.study_state !== undefined) payload.study_state = updates.study_state;
-    if (updates.format_version !== undefined) payload.format_version = updates.format_version;
-    if (updates.class_id !== undefined) payload.class_id = updates.class_id;
-    const { data, error } = await supabase
-        .from('study_guides')
-        .update(payload)
-        .eq('id', id)
-        .select()
-        .single();
-    if (error) _sbThrow(error);
-    return data;
-};
-
-export const deleteStudyGuide = async (id) => {
-    const { error } = await supabase.from('study_guides').delete().eq('id', id);
-    if (error) _sbThrow(error);
-    return { message: 'Study guide deleted' };
-};
-
-export const getStudyCoach = async () => edgeFunctionFetch('study-coach', { method: 'GET' });
-
-export const getDashboardBootstrap = async (timeZone = 'UTC') => {
-    const { data, error } = await supabase.rpc('get_dashboard_bootstrap', {
-        p_time_zone: normalizeWeeklySummaryTimeZone(timeZone),
-    });
-    if (error) _sbThrow(error);
-    return data;
-};
-
-export const completeStudyCoachSession = async (payload) => edgeFunctionFetch('study-session-complete', {
-    method: 'POST',
-    body: payload || {},
-});
-
-export const getStudyCoverageMap = async (classId = null) => edgeFunctionFetch('study-coverage-map', {
-    method: 'POST',
-    body: { classId: classId || null },
-});
-
-export const completeExamAttempt = async (attemptId) => edgeFunctionFetch('exam-complete', {
-    method: 'POST',
-    body: { attemptId },
-});
-
-export const assistStudyCoach = async (payload) => authFetch('/study/assist', {
-    method: 'POST',
-    body: JSON.stringify(payload || {}),
-});
+// Study guides, coach, dashboard bootstrap, session/exam completion: ./studyApi.ts (RIV-025).
 
 // Mock exams, blueprints, exam attempts: ./examsApi.ts (RIV-025); re-exported at the top of this file.
 
