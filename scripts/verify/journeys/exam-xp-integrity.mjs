@@ -5,7 +5,7 @@ import { PASSWORD, SUPABASE } from '../lib/config.mjs';
 
 export const meta = {
   feature: 'mock-exams',
-  covers: 'Clients cannot store or rewrite exams; forged exam attempts earn no XP; real attempts are re-scored server-side; one award per exam per day (blank attempts excluded); concurrent completes grant once; clients cannot reset xp_awarded/score or choose completed_at',
+  covers: 'Clients cannot store or rewrite exams; forged exam attempts earn no XP; real attempts are re-scored server-side; one award per exam per day (blank and day-old attempts excluded); concurrent completes grant once; clients cannot reset xp_awarded/score or choose completed_at',
   doc: 'docs/features/mock-exams.md',
 };
 
@@ -93,6 +93,18 @@ export default async function ({ page, step, expect, signIn, sql }) {
     // 50 + 120 = 170 XP crosses the 120 XP level line; the level write only ever raises it.
     const [{ level }] = await sql("select level from public.study_user_stats s join public.users u on u.id = s.user_id where u.email = 'student@riven.test'");
     expect(level).toBe(2);
+  });
+
+  await step('an attempt finished more than a day ago earns nothing (legacy backdated rows)', async () => {
+    const [{ id: userId }] = await sql("select id from public.users where email = 'student@riven.test'");
+    const [{ id: oldExamId }] = await sql("insert into public.mock_exams (user_id, title, questions) values ($1, 'XP integrity old', $2::jsonb) returning id", [userId, JSON.stringify(QUESTIONS)]);
+    const id = await insertAttempt({ exam_id: oldExamId, score: 0, total: 0, answers: ALL_RIGHT });
+    // As written before completed_at was pinned (the database role bypasses the guard).
+    await sql("update public.exam_attempts set completed_at = now() - interval '3 days' where id = $1", [id]);
+    const before = await xpTotal();
+    const res = await complete(id);
+    expect(res.xpEarned).toBe(0);
+    expect(await xpTotal()).toBe(before);
   });
 
   await step('resetting xp_awarded or score through PostgREST is refused', async () => {

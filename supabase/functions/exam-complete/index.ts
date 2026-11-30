@@ -35,6 +35,15 @@ const examXpSourceId = (examId: unknown, attemptId: string, completedAt: unknown
   return examId && day ? `exam:${String(examId)}:${day}` : attemptId;
 };
 
+const MAX_ATTEMPT_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const isRecentAttempt = (completedAt: unknown, now: Date) => {
+  const completedMs = new Date(typeof completedAt === 'string' ? completedAt : Number.NaN).getTime();
+  if (Number.isNaN(completedMs)) return false;
+  const ageMs = now.getTime() - completedMs;
+  return ageMs <= MAX_ATTEMPT_AGE_MS && ageMs >= -MAX_CLOCK_SKEW_MS;
+};
+
 const computeExamXp = (score: number, total: number) => {
   if (total <= 0) return 0;
   const ratio = Math.max(0, Math.min(1, score / total));
@@ -104,7 +113,11 @@ serve(async (request) => {
     if (examError) throw examError;
 
     const { score, total } = scoreAttempt(exam?.questions ?? [], attempt.answers ?? []);
-    const xpEarned = computeExamXp(score, total);
+    // Completing is immediate (ExamView calls this right after saving the attempt, retrying
+    // for seconds), so an attempt finished outside the last day earns nothing. This closes
+    // attempts backdated before completed_at was pinned (20261130140000), which would each
+    // map to their own day's award.
+    const xpEarned = isRecentAttempt(attempt.completed_at, new Date()) ? computeExamXp(score, total) : 0;
 
     const { data: award, error: awardError } = await admin.rpc('award_xp', {
       p_user_id: authUser.id,
