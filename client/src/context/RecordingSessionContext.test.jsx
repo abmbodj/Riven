@@ -432,6 +432,40 @@ describe('RecordingSessionProvider', () => {
     expect(recordingApiMock.getVerifiedRecordingChunkCount).toHaveBeenCalledWith('server-session-1');
   });
 
+  it('finalizes after a bounded wait when an earlier session update hangs', async () => {
+    vi.useFakeTimers();
+    renderHarness();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /start recording/i }));
+      await flushMicrotasks();
+    });
+    expect(screen.getByTestId('note-state')).toHaveTextContent('recording');
+
+    await act(async () => {
+      MockMediaRecorder.instances[0].emitChunk('classroom audio '.repeat(100));
+      await flushMicrotasks();
+    });
+    expect(recordingApiMock.uploadRecordingChunk).toHaveBeenCalledTimes(1);
+
+    // The 'paused' update never answers (a dead connection with no fetch timeout).
+    recordingApiMock.updateRecordingSession.mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: /pause recording/i }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /stop recording/i }));
+      await flushMicrotasks();
+    });
+    expect(recordingApiMock.finalizeRecordingSession).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+      await flushMicrotasks();
+    });
+    expect(recordingApiMock.finalizeRecordingSession).toHaveBeenCalledWith(
+      'server-session-1',
+      expect.anything(),
+    );
+  });
+
   it('requires an explicit continuation after four hours', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-04T12:00:00Z'));

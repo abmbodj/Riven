@@ -16,6 +16,8 @@ import {
 } from '../utils/recordingSessionV2.js';
 import { ThemeContext } from './themeContext';
 
+const REMOTE_UPDATE_DRAIN_TIMEOUT_MS = 5000;
+
 const MIME_TYPE = 'audio/webm;codecs=opus';
 const FALLBACK_MIME = 'audio/webm';
 const ACTIVE_SESSION_STORAGE_KEY = 'riven-active-recording-session';
@@ -418,8 +420,15 @@ export function RecordingSessionProvider({ children, services = null }) {
                 finalized_at: new Date().toISOString(),
             },
         };
-        // Earlier state updates (start/pause/resume) must land before 'stopped'.
-        await remoteUpdateChainRef.current;
+        // Earlier state updates (start/pause/resume) should land before 'stopped', but a hung
+        // request must not hold the recording hostage: after REMOTE_UPDATE_DRAIN_TIMEOUT_MS we
+        // finalize anyway, and the DB guard rejects the stale update if it lands later.
+        let drainTimer;
+        await Promise.race([
+            remoteUpdateChainRef.current,
+            new Promise((resolve) => { drainTimer = setTimeout(resolve, REMOTE_UPDATE_DRAIN_TIMEOUT_MS); }),
+        ]);
+        clearTimeout(drainTimer);
         await serviceRef.current.apiClient.updateRecordingSession(remoteSession.id, { sourceConfig });
         await serviceRef.current.apiClient.finalizeRecordingSession(remoteSession.id, {
             durationMs: durationRef.current * 1000,
