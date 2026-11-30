@@ -2027,6 +2027,13 @@ export const deleteExamBlueprint = async (id) => {
 
 // --- Exam Attempts (PostgREST) ---
 
+/**
+ * @param {string} examId
+ * @param {number} score
+ * @param {number} total
+ * @param {unknown[]} answers
+ * @param {{ durationSeconds?: number | null, topicBreakdown?: Record<string, unknown> | null, examTitle?: string | null, classId?: string | null, examMode?: string, attemptId?: string | null }} [options]
+ */
 export const createExamAttempt = async (
     examId,
     score,
@@ -2038,10 +2045,15 @@ export const createExamAttempt = async (
         examTitle = null,
         classId = null,
         examMode = 'standard',
+        attemptId = null,
     } = {},
 ) => {
     const userId = await getAppUserId();
     const insertData = {
+        // A client-chosen id makes a retried save idempotent: if the first insert committed
+        // but its response was lost, the retry finds that row instead of inserting a second
+        // attempt (which would also earn XP twice).
+        ...(attemptId ? { id: attemptId } : {}),
         user_id: userId,
         exam_id: examId,
         exam_source_id: examId,
@@ -2059,6 +2071,15 @@ export const createExamAttempt = async (
         .insert(insertData)
         .select()
         .single();
+    if (error?.code === '23505' && attemptId) {
+        const { data: existing, error: readError } = await supabase
+            .from('exam_attempts')
+            .select()
+            .eq('id', attemptId)
+            .single();
+        if (readError) _sbThrow(readError);
+        return existing;
+    }
     if (error) _sbThrow(error);
     return data;
 };

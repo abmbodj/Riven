@@ -71,6 +71,7 @@ export default function StudyMode() {
     const [didResumeSession, setDidResumeSession] = useState(false);
     const progressBarRef = useRef(null);
     const navigationTimeoutRef = useRef(null);
+    const ratingInFlightRef = useRef(false);
     const currentCard = cards[currentIndex] ?? null;
 
     const getFlipResetDelay = useCallback(() => {
@@ -270,7 +271,18 @@ export default function StudyMode() {
     }, [clearPersistedSession, getFlipResetDelay, isFlipped]);
 
     const handleRate = async (rating) => {
-        if (!isFlipped || isTransitioning) return;
+        // isTransitioning is only set after the awaits below, so a key repeat or swipe + tap
+        // could rate the same card twice (FSRS advanced twice, cardsStudied +2).
+        if (!isFlipped || isTransitioning || ratingInFlightRef.current) return;
+        ratingInFlightRef.current = true;
+        try {
+            await rateCurrentCard(rating);
+        } finally {
+            ratingInFlightRef.current = false;
+        }
+    };
+
+    const rateCurrentCard = async (rating) => {
         const card = cards[currentIndex];
         setCardsStudied(c => c + 1);
 
@@ -575,6 +587,8 @@ export default function StudyMode() {
     ) : (
         <div className="grid w-full grid-cols-[3.5rem_minmax(0,1fr)_3.5rem] items-center gap-4">
             <button
+                type="button"
+                aria-label="Previous card"
                 onClick={handlePrev}
                 disabled={currentIndex === 0 || isTransitioning}
                 className="flex h-14 w-14 items-center justify-center rounded-xl glass-panel disabled:opacity-30 active:scale-[0.9] transition-transform"
@@ -592,6 +606,8 @@ export default function StudyMode() {
             </button>
 
             <button
+                type="button"
+                aria-label="Next card"
                 onClick={handleNext}
                 disabled={isLastCard || isTransitioning}
                 className="flex h-14 w-14 items-center justify-center rounded-xl glass-panel disabled:opacity-30 active:scale-[0.9] transition-transform"

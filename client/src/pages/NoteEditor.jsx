@@ -63,7 +63,9 @@ const isEnhancementJobStalled = (job, now = Date.now()) => {
 
     const recovery = job?.result_payload?.recovery;
     if (recovery?.stage === 'awaiting_callback') {
-        const callbackDeadline = Date.parse(recovery.callback_deadline || '');
+        // The checkpoint field is callback_deadline_at (audioJobRecoveryCore buildRecoveryCheckpoint);
+        // reading callback_deadline showed "stalled" while a long lecture waited for Deepgram.
+        const callbackDeadline = Date.parse(recovery.callback_deadline_at || recovery.callback_deadline || '');
         if (Number.isFinite(callbackDeadline) && callbackDeadline > now) return false;
     }
 
@@ -1752,7 +1754,7 @@ export default function NoteEditor() {
                             <button onClick={handleShareNote} className="p-2 text-claude-secondary hover:text-claude-accent transition-colors tap-action" aria-label="Share note">
                                 <Share2 className="w-4 h-4" />
                             </button>
-                            <button onClick={() => setDeleteConfirm(true)} className="p-2 text-claude-secondary hover:text-red-400 transition-colors tap-action">
+                            <button type="button" aria-label="Delete note" onClick={() => setDeleteConfirm(true)} className="p-2 text-claude-secondary hover:text-red-400 transition-colors tap-action">
                                 <Trash2 className="w-4 h-4" />
                             </button>
                         </div>
@@ -1939,6 +1941,8 @@ export default function NoteEditor() {
                                         Enhance
                                     </button>
                                     <button
+                                        type="button"
+                                        aria-label="Discard recording"
                                         onClick={openDiscardAudioConfirm}
                                         className="p-1 text-claude-secondary hover:text-claude-text transition-colors tap-action"
                                     >
@@ -2039,6 +2043,8 @@ export default function NoteEditor() {
                                         Retry
                                     </button>
                                     <button
+                                        type="button"
+                                        aria-label="Discard recording"
                                         onClick={openDiscardAudioConfirm}
                                         className="p-1 text-claude-secondary hover:text-claude-text transition-colors tap-action"
                                     >
