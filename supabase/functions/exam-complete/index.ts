@@ -13,7 +13,7 @@ import { raiseStudyLevel } from '../_shared/studyLevel.ts';
 // An attempt without such an exam earns nothing. Bounded per attempt, and credited through
 // award_xp (xp_ledger source 'exam_attempt'), which adds to xp_total in the same statement, so
 // replays, concurrent calls and a crash mid-way neither double-grant nor lose XP.
-// The ledger key is the exam and the UTC day, not the attempt: attempts are client rows, so
+// The ledger key is the exam and the attempt's UTC day, not the attempt: attempts are client rows, so
 // keying by attempt let a student retake one exam endlessly for XP. The first attempt of an
 // exam each day that earns XP is credited; later ones that day record xp_awarded = 0.
 // exam_attempts.xp_awarded is still written, for history and the UI.
@@ -24,10 +24,16 @@ const toNumber = (value: unknown, fallback = 0) => {
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
-/** One award per exam per UTC day. */
-const examXpSourceId = (examId: unknown, attemptId: string, now: Date) => (
-  examId ? `exam:${String(examId)}:${now.toISOString().slice(0, 10)}` : attemptId
-);
+/**
+ * One award per exam per UTC day of the attempt. completed_at is set by the database on
+ * insert (20261130140000), so a replay of one attempt always maps to the same key, even
+ * across midnight, and a client cannot pick the day.
+ */
+const examXpSourceId = (examId: unknown, attemptId: string, completedAt: unknown) => {
+  const completed = new Date(typeof completedAt === 'string' ? completedAt : Number.NaN);
+  const day = Number.isNaN(completed.getTime()) ? null : completed.toISOString().slice(0, 10);
+  return examId && day ? `exam:${String(examId)}:${day}` : attemptId;
+};
 
 const computeExamXp = (score: number, total: number) => {
   if (total <= 0) return 0;
@@ -61,7 +67,7 @@ serve(async (request) => {
     const admin = getSupabaseAdmin();
     const { data: attempt, error: attemptError } = await admin
       .from('exam_attempts')
-      .select('id, user_id, exam_id, answers, xp_awarded')
+      .select('id, user_id, exam_id, answers, xp_awarded, completed_at')
       .eq('id', attemptId)
       .eq('user_id', authUser.id)
       .maybeSingle();
@@ -104,7 +110,7 @@ serve(async (request) => {
       p_user_id: authUser.id,
       p_source_type: 'exam_attempt',
       // A 0-XP attempt (blank, or no exam) keys on itself so it cannot use up the day's award.
-      p_source_id: xpEarned > 0 ? examXpSourceId(attempt.exam_id, attemptId, new Date()) : attemptId,
+      p_source_id: xpEarned > 0 ? examXpSourceId(attempt.exam_id, attemptId, attempt.completed_at) : attemptId,
       p_xp: xpEarned,
     });
     if (awardError) throw awardError;

@@ -5,7 +5,7 @@ import { PASSWORD, SUPABASE } from '../lib/config.mjs';
 
 export const meta = {
   feature: 'mock-exams',
-  covers: 'Clients cannot store or rewrite exams; forged exam attempts earn no XP; real attempts are re-scored server-side; one award per exam per day (blank attempts excluded); concurrent completes grant once; clients cannot reset xp_awarded/score',
+  covers: 'Clients cannot store or rewrite exams; forged exam attempts earn no XP; real attempts are re-scored server-side; one award per exam per day (blank attempts excluded); concurrent completes grant once; clients cannot reset xp_awarded/score or choose completed_at',
   doc: 'docs/features/mock-exams.md',
 };
 
@@ -98,16 +98,17 @@ export default async function ({ page, step, expect, signIn, sql }) {
   await step('resetting xp_awarded or score through PostgREST is refused', async () => {
     const [{ id }] = await sql('select id from public.exam_attempts where exam_id = $1 and xp_awarded = 120', [secondExamId]);
     const before = await xpTotal();
-    for (const patch of [{ xp_awarded: null }, { score: 0 }, { total: 1 }]) {
+    for (const patch of [{ xp_awarded: null }, { score: 0 }, { total: 1 }, { completed_at: '2020-01-01T00:00:00Z' }]) {
       const res = await fetch(`${SUPABASE.url}/rest/v1/exam_attempts?id=eq.${id}`, { method: 'PATCH', headers, body: JSON.stringify(patch) });
       expect(res.ok).toBe(false);
     }
     const replay = await complete(id);
     expect(replay.xpEarned).toBe(0);
     expect(await xpTotal()).toBe(before);
-    const forgedInsert = await insertAttempt({ exam_id: examId, score: 4, total: 4, xp_awarded: 999, answers: [] });
-    const [row] = await sql('select xp_awarded from public.exam_attempts where id = $1', [forgedInsert]);
-    expect(row.xp_awarded).toBeNull();
+    // A backdated attempt would open a fresh XP day: the database sets completed_at itself.
+    const forgedInsert = await insertAttempt({ exam_id: examId, score: 4, total: 4, xp_awarded: 999, completed_at: '2020-01-01T00:00:00Z', answers: [] });
+    const [row] = await sql("select xp_awarded, completed_at > now() - interval '1 minute' as fresh from public.exam_attempts where id = $1", [forgedInsert]);
+    expect(row).toEqual({ xp_awarded: null, fresh: true });
   });
 
   await step('clients cannot store or rewrite an exam (its answers decide XP), but can delete one', async () => {
