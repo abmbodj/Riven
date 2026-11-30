@@ -4,6 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, Loader2 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../hooks/useToast';
+import { useAuth } from '../hooks/useAuth';
 import useMediaQuery from '../hooks/useMediaQuery.js';
 import SubjectRenderer from '../components/ui/SubjectRenderer';
 import RiverMascot from '../components/study/RiverMascot.jsx';
@@ -301,6 +302,7 @@ function MobileSessionActionTray({ children }) {
 export default function GuideView() {
     const { id } = useParams();
     const navigate = useNavigate();
+    const userId = useAuth().user?.id ?? null;
     // The server grades against its stored copy of this card and records the outcome; XP is
     // awarded only from recorded outcomes (docs/design/study-session-xp.md).
     const gradeForThisGuide = useCallback((payload) => api.gradeTutorAnswer({ ...payload, guideId: id }), [id]);
@@ -351,11 +353,11 @@ export default function GuideView() {
 
     // Resubmit answers graded offline (here or in an earlier visit) once we are online.
     useEffect(() => {
-        const flush = () => { flushTutorGradeQueue(api.gradeTutorAnswer).catch(() => {}); };
+        const flush = () => { flushTutorGradeQueue(userId, api.gradeTutorAnswer).catch(() => {}); };
         flush();
         window.addEventListener('online', flush);
         return () => window.removeEventListener('online', flush);
-    }, []);
+    }, [userId]);
 
     // Celebrate when finishing a session pushes the user to a new level.
     useEffect(() => {
@@ -533,7 +535,7 @@ export default function GuideView() {
             // them; bounded so a bad connection never holds up finishing the session.
             if (typeof navigator === 'undefined' || navigator.onLine !== false) {
                 await Promise.race([
-                    flushTutorGradeQueue(api.gradeTutorAnswer).catch(() => 0),
+                    flushTutorGradeQueue(userId, api.gradeTutorAnswer).catch(() => 0),
                     new Promise((resolve) => { setTimeout(resolve, 5000); }),
                 ]);
             }
@@ -575,7 +577,7 @@ export default function GuideView() {
             toastRef.current.error(message);
             finalizingRef.current = false;
         }
-    }, [explainRevealed, guide?.class_id, guideData, id, studyState, teachSection]);
+    }, [explainRevealed, guide?.class_id, guideData, id, studyState, teachSection, userId]);
 
     const moveToNextCard = useCallback(async (baseState, { allowIncompleteFinish = true } = {}) => {
         if (!guideData || !currentCard) return;
@@ -990,7 +992,7 @@ export default function GuideView() {
                 answer,
                 gradeForThisGuide,
             );
-            if (evaluation.gradedOffline) enqueueTutorGrade({ guideId: id, cardId: currentCard.id, studentAnswer: answer });
+            if (evaluation.gradedOffline) enqueueTutorGrade(userId, { guideId: id, cardId: currentCard.id, studentAnswer: answer });
             if (evaluation.outcome === 'empty') {
                 // "idk"-style answers: same gentle nudge, no attempt recorded.
                 setRiverState(getFeedbackState('empty'));
@@ -1140,7 +1142,7 @@ export default function GuideView() {
                 refinedAnswer,
                 gradeForThisGuide,
             );
-            if (evaluation.gradedOffline) enqueueTutorGrade({ guideId: id, cardId: currentCard.id, studentAnswer: refinedAnswer });
+            if (evaluation.gradedOffline) enqueueTutorGrade(userId, { guideId: id, cardId: currentCard.id, studentAnswer: refinedAnswer });
             setAnswer(refinedAnswer);
             setRefinedAnswer('');
             await commitFeedback(composeGradeOutcome(evaluation));
