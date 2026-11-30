@@ -18,7 +18,6 @@ import {
     EDGE_FUNCTION_AUTH_HEADER,
     edgeFunctionFetch,
     getActiveSupabaseSession,
-    getApiBase,
     getToken,
     hydrateSupabaseSessionFromBridge,
     isGoogleOAuthSession,
@@ -50,6 +49,8 @@ export * from './examsApi';
 export * from './aiApi';
 export * from './audioNotesApi';
 export * from './studyApi';
+export * from './sharingApi';
+export * from './heartsApi';
 import { getSafeStorage } from '../lib/authPersistence';
 import {
     DEPRECATED_DEFAULT_THEME_NAMES,
@@ -2148,61 +2149,7 @@ export const deleteTheme = async (id) => {
     return { message: 'Theme deleted' };
 };
 
-// ============ SHARING ENDPOINTS ============
-
-const acceptSharedResourceViaLegacyRoute = async (messageId) => {
-    const token = getToken();
-
-    if (!token || token === 'logged_in') {
-        return authFetch(`/messages/${messageId}/accept-share`, {
-            method: 'POST',
-        });
-    }
-
-    const response = await fetch(`${getApiBase()}/messages/${messageId}/accept-share`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-        credentials: 'include',
-        signal: AbortSignal.timeout(10000),
-    });
-
-    const contentType = response.headers.get('content-type');
-    let data = {};
-
-    if (contentType && contentType.includes('application/json')) {
-        const text = await response.text();
-        data = text ? JSON.parse(text) : {};
-    }
-
-    if (!response.ok) {
-        const error = new Error(data.error || data.message || `Request failed (${response.status})`);
-        error.status = response.status;
-        error.code = data.code;
-        error.body = data;
-        throw error;
-    }
-
-    return data;
-};
-
-export const acceptSharedResource = async (messageId) => {
-    try {
-        return await edgeFunctionFetch('accept-shared-resource', {
-            method: 'POST',
-            body: { messageId },
-        });
-    } catch (error) {
-        if (error?.status === 404) {
-            return acceptSharedResourceViaLegacyRoute(messageId);
-        }
-        throw error;
-    }
-};
-
-export const acceptSharedDeck = (messageId) => acceptSharedResource(messageId);
+// Sharing: ./sharingApi.ts (RIV-025).
 
 // ============ GUEST DATA MIGRATION ============
 
@@ -3408,21 +3355,7 @@ export const resetPassword = async (token, password) => {
     });
 };
 
-// ============ HEARTS API ============
-export const getHeartsStatus = () =>
-    edgeFunctionFetch('hearts', { method: 'POST', body: { action: 'status' } });
-
-export const getSessionHearts = (deckId) =>
-    edgeFunctionFetch('hearts', { method: 'POST', body: { action: 'session', deckId } });
-
-export const decrementHeart = () =>
-    edgeFunctionFetch('hearts', { method: 'POST', body: { action: 'decrement' } });
-
-export const refillHearts = (amount) =>
-    edgeFunctionFetch('hearts', { method: 'POST', body: { action: 'refill', amount } });
-
-export const practiceRefill = () =>
-    edgeFunctionFetch('hearts', { method: 'POST', body: { action: 'practice-refill' } });
+// Hearts: ./heartsApi.ts (RIV-025).
 
 // Owner: Simulate Free Tier toggle
 export const toggleSimulateFree = async () => {
