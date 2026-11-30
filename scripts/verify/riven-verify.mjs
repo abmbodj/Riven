@@ -67,6 +67,8 @@ async function main() {
     }
     case 'run': {
       const { runJourney } = await import('./lib/harness.mjs');
+      const { ensureEdgeFresh } = await import('./lib/stack.mjs');
+      await ensureEdgeFresh({ log });
       const { seed } = await import('./lib/seed.mjs');
       const all = await loadJourneys();
       const wanted = positional.includes('all') || positional.length === 0 ? all : positional.map((n) => {

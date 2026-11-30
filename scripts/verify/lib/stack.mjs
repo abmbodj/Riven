@@ -160,6 +160,29 @@ async function startClient(log) {
   log('client ready');
 }
 
+// The edge host imports every function once at startup, so after editing
+// supabase/functions/** a running host serves stale code (failed-approaches #16).
+const newestMtimeMs = (dir) => {
+  let newest = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+    const full = path.join(dir, entry.name);
+    newest = Math.max(newest, entry.isDirectory() ? newestMtimeMs(full) : fs.statSync(full).mtimeMs);
+  }
+  return newest;
+};
+
+/** Restart the edge host if function code changed after it started. Returns true if restarted. */
+export async function ensureEdgeFresh({ log = () => {} } = {}) {
+  const proc = readState().procs.edge;
+  if (!proc || !alive(proc.pid)) return false;
+  const startedMs = Date.parse(proc.startedAt || '') || 0;
+  if (newestMtimeMs(path.join(ROOT, 'supabase/functions')) <= startedMs) return false;
+  log('supabase/functions changed since the edge host started: restarting it');
+  await startEdge(log);
+  return true;
+}
+
 export async function up({ log = () => {}, only } = {}) {
   const want = (name) => !only || only.includes(name);
   if (want('supabase')) { await ensureDocker(log); await ensureSupabase(log); }
