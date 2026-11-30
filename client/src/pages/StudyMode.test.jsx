@@ -14,9 +14,10 @@ vi.mock('../api', () => ({
   },
 }));
 
+const streakMocks = vi.hoisted(() => ({ incrementStreak: vi.fn() }));
 vi.mock('../hooks/useStreakContext', () => ({
   useStreakContext: () => ({
-    incrementStreak: vi.fn(),
+    incrementStreak: streakMocks.incrementStreak,
   }),
 }));
 
@@ -363,16 +364,27 @@ describe('StudyMode', () => {
     expect(api.saveStudySitting).toHaveBeenCalledWith('42', '2026-03-10T09:00:00.000Z', 4, 3, expect.any(Number));
   });
 
+  it('saves nothing when a resumed sitting is opened but not studied', async () => {
+    window.localStorage.setItem('riven-study-session:42', JSON.stringify(resumedSnapshot));
+    const view = renderStudy();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); await Promise.resolve(); });
+    await act(async () => { view.unmount(); await Promise.resolve(); });
+    expect(api.saveStudySitting).not.toHaveBeenCalled();
+    expect(streakMocks.incrementStreak).not.toHaveBeenCalled();
+  });
+
   it('re-sends the totals after a failed save, even with no new cards', async () => {
     window.localStorage.setItem('riven-study-session:42', JSON.stringify(resumedSnapshot));
     api.saveStudySitting.mockRejectedValueOnce(new Error('offline'));
     const view = renderStudy();
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await gradeEasy('Front 1');
 
     await act(async () => { window.dispatchEvent(new Event('pagehide')); await Promise.resolve(); await Promise.resolve(); });
     await act(async () => { view.unmount(); await Promise.resolve(); await Promise.resolve(); });
     expect(api.saveStudySitting).toHaveBeenCalledTimes(2);
-    expect(api.saveStudySitting).toHaveBeenLastCalledWith('42', '2026-03-10T09:00:00.000Z', 3, 2, expect.any(Number));
+    expect(api.saveStudySitting).toHaveBeenLastCalledWith('42', '2026-03-10T09:00:00.000Z', 4, 3, expect.any(Number));
   });
 
   it('saves the current sitting before Start fresh begins a new one', async () => {

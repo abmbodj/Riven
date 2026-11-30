@@ -148,8 +148,11 @@ export default function StudyMode() {
     }, [activeDurationSeconds, cardsStudied, cardsCorrect]);
 
     useEffect(() => {
+        // A deck that answers after the route moved to another deck must not overwrite it.
+        let cancelled = false;
         // Hearts are non-critical — fetch in parallel without blocking card render
         api.getHeartsStatus().then(heartsData => {
+            if (cancelled) return;
             setHeartsStatus(heartsData);
             if (!heartsData.isUnlimited && heartsData.hearts <= 0) {
                 setShowOutOfHearts(true);
@@ -158,6 +161,7 @@ export default function StudyMode() {
 
         // Deck is the critical path — show cards as soon as it arrives
         api.getDeck(id).then((data) => {
+            if (cancelled) return;
             const sortedCards = sortForStudy(data.cards);
             let nextCards = sortedCards;
             let nextIndex = 0;
@@ -183,10 +187,10 @@ export default function StudyMode() {
                         nextActiveDurationSeconds = Number(snapshot.activeDurationSeconds || 0);
                         hasResumedSession = Boolean(snapshot.cardsStudied || snapshot.currentIndex || snapshot.isShuffled || snapshot.spacedRepetitionMode);
                         if (typeof snapshot.sittingStartedAt === 'string' && snapshot.sittingStartedAt) {
-                            // Same sitting as the earlier visit: saves update its row. The first
-                            // save re-sends the restored totals (harmless), in case the earlier
-                            // visit's last save never landed.
-                            sittingRef.current = newSitting(id, snapshot.sittingStartedAt);
+                            // Same sitting as the earlier visit, which saved it up to here: later
+                            // saves update its row, and opening the deck without studying saves
+                            // (and counts toward the streak) nothing.
+                            sittingRef.current = { ...newSitting(id, snapshot.sittingStartedAt), studied: nextCardsStudied };
                         }
                     } catch {
                         window.localStorage.removeItem(getSessionStorageKey(id));
@@ -211,8 +215,9 @@ export default function StudyMode() {
             setElapsedMinutes(getElapsedMinutes(nextActiveDurationSeconds, now, now));
             setLoading(false);
         }).catch(() => {
-            setLoading(false);
+            if (!cancelled) setLoading(false);
         });
+        return () => { cancelled = true; };
     }, [id]);
 
     useEffect(() => {

@@ -327,7 +327,7 @@ export const reorderCards = async (deckId: DeckId, cardIds: unknown) => {
 // ---------- study sessions and stats ----------
 /**
  * Saves a study sitting's running totals. A sitting is one study_sessions row, identified by
- * its deck and start time (started_at), so repeated saves (every tab hide, a retry after a
+ * its deck and start time (started_at, unique per deck), so repeated saves (every tab hide, a retry after a
  * lost response, a resumed visit) update that row instead of adding rows; referrals and deck
  * stats count rows.
  */
@@ -338,23 +338,16 @@ export const saveStudySitting = async (deckId: DeckId, sittingStartedAt: string,
     cards_correct: cardsCorrect || 0,
     duration_seconds: durationSeconds || 0,
   };
-  const { data: existing, error: findError } = await supabase
+  // Upsert on the unique (deck_id, started_at) key, so saves of one sitting racing each other
+  // (a quick leave-and-reopen, two tabs) still end up as one row.
+  const { data, error } = await supabase
     .from('study_sessions')
-    .select('id')
-    .eq('deck_id', numericDeckId)
-    .eq('started_at', sittingStartedAt)
-    .order('id', { ascending: true })
-    .limit(1)
-    .maybeSingle();
-  if (findError) throwPostgrestError(findError);
-
-  const { data, error } = existing
-    ? await supabase.from('study_sessions').update(totals).eq('id', existing.id).select().single()
-    : await supabase
-      .from('study_sessions')
-      .insert({ deck_id: numericDeckId, ...totals, session_type: 'study', xp_earned: 0, started_at: sittingStartedAt })
-      .select()
-      .single();
+    .upsert(
+      { deck_id: numericDeckId, ...totals, session_type: 'study', xp_earned: 0, started_at: sittingStartedAt },
+      { onConflict: 'deck_id,started_at' },
+    )
+    .select()
+    .single();
   if (error) throwPostgrestError(error);
 
   const { error: deckError } = await supabase.from('decks').update({ last_studied: new Date().toISOString() }).eq('id', numericDeckId);

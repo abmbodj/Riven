@@ -487,17 +487,20 @@ export async function reorderCards(deck_id, cardIds) {
 export async function saveStudySitting(deck_id, started_at, cards_studied, cards_correct, duration_seconds) {
     const db = await getDB();
     const deckId = Number(deck_id);
-    const existing = (await db.getAllFromIndex('study_sessions', 'deck_id', deckId))
-        .find((row) => row.started_at === started_at);
     const totals = { cards_studied, cards_correct, duration_seconds };
+    // Find and write in one transaction, so two saves of a sitting cannot both insert.
+    const tx = db.transaction('study_sessions', 'readwrite');
+    const existing = (await tx.store.index('deck_id').getAll(deckId))
+        .find((row) => row.started_at === started_at);
     let session;
     if (existing) {
         session = { ...existing, ...totals };
-        await db.put('study_sessions', session);
+        await tx.store.put(session);
     } else {
         const row = { deck_id: deckId, ...totals, session_type: 'study', started_at, created_at: new Date().toISOString() };
-        session = { id: await db.add('study_sessions', row), ...row };
+        session = { id: await tx.store.add(row), ...row };
     }
+    await tx.done;
 
     const deck = await db.get('decks', deckId);
     if (deck) {
