@@ -16,6 +16,8 @@ ends `complete` — never stopped-and-still-recording.**
 ```bash
 node .claude/skills/verify-recording-session/check.mjs          # <0.1 s, JSON vs baseline.json
 node .claude/skills/verify-recording-session/check.mjs --trace
+node .claude/skills/verify-recording-session/check.mjs --unordered   # old app builds (unordered writes) + the DB trigger
+node .claude/skills/verify-recording-session/check.mjs --legacy      # what-if: pre-fix (unordered, no trigger); exit 0
 ```
 
 Exit 0 = matches baseline; 1 = new violation; 2 = a baseline violation is gone.
@@ -41,14 +43,20 @@ Exit 0 = matches baseline; 1 = new violation; 2 = a baseline violation is gone.
 
 ## Known findings (baseline.json)
 
-1. **The writers disagree with the table even without races**: the enhancement RPC writes
-   `stopped -> complete` and `transcript_ready -> complete`; the table requires
-   `transcript_ready -> enhancing -> complete`, and nothing ever writes `enhancing`.
-2. **Late pause/resume writes regress a finished session** (`R2`, `R1 stopped/transcript_ready
-   -> paused/recording`): the fire-and-forget `paused`/`recording` updates are not awaited by
-   `finalizeRemoteSession`, so one landing after `stopped` (or after `complete`) leaves the
-   row `paused` or `recording` for good. `stop` itself can also land before `recording`
-   (`preflight -> stopped`).
+None. Fixed on 2026-11-30 (approved):
+
+1. **Late state writes moved a finished recording backwards** (`R1`, `R2`): start / pause /
+   resume / 4-hour-gate writes were unordered fire-and-forget requests that stop did not
+   wait for. Now `RecordingSessionContext.queueRemoteSessionUpdate` sends them one at a time
+   and `finalizeRemoteSession` awaits the chain; the trigger
+   `guard_recording_session_state` (migration 20261130120000) keeps the old state for any
+   undeclared change, so old builds are covered too (`--unordered` holds).
+2. **The declared table rejected the server's own transitions**: `stopped -> complete`,
+   `transcript_ready -> complete` (the enhancement RPC) and `preflight -> stopped` (stop
+   before the first write) are now declared in `recordingSessionV2.js`. The trigger's map
+   equals `allowedNextRecordingStates()` (`recordingSessionV2.transitions.test.ts`).
+
+Journey: `riven-verify run recording-state-guard`.
 
 ## Scope and limits
 

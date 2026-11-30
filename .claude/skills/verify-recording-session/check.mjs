@@ -17,6 +17,8 @@
 //
 //   node .claude/skills/verify-recording-session/check.mjs          # JSON summary vs baseline.json
 //   node .claude/skills/verify-recording-session/check.mjs --trace  # also print counterexamples
+//   node .claude/skills/verify-recording-session/check.mjs --legacy # what-if: pre-fix writers (exit 0)
+//   node .claude/skills/verify-recording-session/check.mjs --unordered # old app builds (unordered) + trigger
 //
 // Exit: 0 = violations match baseline.json; 1 = new violation; 2 = a baseline violation is gone.
 import { readFileSync } from 'node:fs';
@@ -27,6 +29,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../../..');
 const { applyRecordingEvent } = await import(pathToFileURL(path.join(ROOT, 'client/src/utils/recordingSessionV2.js')));
 
+const LEGACY = process.argv.includes('--legacy'); // what-if: unordered fire-and-forget writes, no DB trigger
+// old app builds still send unordered writes; the trigger alone must keep the row correct
+const UNORDERED = LEGACY || process.argv.includes('--unordered');
 const EVENTS = ['PREFLIGHT', 'START', 'PAUSE', 'RESUME', 'NETWORK_LOST', 'NETWORK_RESTORED', 'STOP', 'TRANSCRIPT_READY', 'ENHANCE', 'COMPLETE', 'CANCEL', 'FAIL', 'RETRY'];
 function legal(from, to) {
     if (from === to) return true;
@@ -45,16 +50,23 @@ const PIPELINES = [
     { id: 'replay-through-deepgram', steps: ['transcript_ready', 'complete'] },
 ];
 const CLIENT_WRITE = { start: 'recording', pause: 'paused', resume: 'recording', gate: 'paused' };
+// Since 2026-11-30: RecordingSessionContext.queueRemoteSessionUpdate sends these one at a time
+// in order, and finalizeRemoteSession awaits that chain before 'stopped'. The trigger
+// guard_recording_session_state (migration 20261130120000) keeps the old state for any
+// undeclared change; it allows exactly allowedNextRecordingStates() (unit-tested).
 
 function explore(script, pipeline) {
     // createRecordingSession (RecordingSessionContext.jsx:589) inserts the row; DB default 'preflight'
     const init = { db: 'preflight', pc: 0, inflight: [], stopIssued: false, stopApplied: false, spc: 0, history: ['preflight'], bad: null };
-    const key = (s) => JSON.stringify({ ...s, history: undefined, inflight: [...s.inflight].sort() });
+    const key = (s) => JSON.stringify({ ...s, history: undefined, inflight: UNORDERED ? [...s.inflight].sort() : s.inflight });
     const seen = new Map([[key(init), { s: init, parent: null, label: null }]]);
     const queue = [init];
     const finals = [];
     const apply = (t, to, who) => {
-        if (!t.bad && !legal(t.db, to)) t.bad = `${who} wrote ${t.db} -> ${to}, which applyRecordingEvent rejects`;
+        if (!legal(t.db, to)) {
+            if (!LEGACY) { t.history.push(`${to} refused by trigger`); return; }
+            if (!t.bad) t.bad = `${who} wrote ${t.db} -> ${to}, which applyRecordingEvent rejects`;
+        }
         t.db = to; t.history.push(to);
     };
     while (queue.length) {
@@ -71,10 +83,11 @@ function explore(script, pipeline) {
             succ.push(["client: stop -> finalizeRemoteSession -> finalizeRecordingSession({ state: 'stopped' }) (awaited)", t]);
         }
         s.inflight.forEach((w, i) => {
+            if (!UNORDERED && i > 0) return; // ordered chain: only the oldest request is in flight
             const t = structuredClone(s); t.inflight.splice(i, 1); apply(t, w, 'client');
             succ.push([`db: earlier client request lands: state=${w}`, t]);
         });
-        if (s.stopIssued && !s.stopApplied) {
+        if (s.stopIssued && !s.stopApplied && (UNORDERED || !s.inflight.length)) {
             const t = structuredClone(s); t.stopApplied = true; apply(t, 'stopped', 'client');
             succ.push(['db: finalize lands: state=stopped (UI shows "stopped", student taps Enhance)', t]);
         }
@@ -112,7 +125,7 @@ for (const v of all) { const k = `${v.id} | ${v.result.replace(/ \(history.*$/, 
 const summary = {
     checker: 'verify-recording-session',
     realCode: ['client/src/utils/recordingSessionV2.js applyRecordingEvent (oracle)'],
-    model: 'RecordingSessionContext.jsx client writes, deepgram-transcription-callback, apply_audio_note_enhancement_v2 (cited)',
+    model: `${LEGACY ? 'WHAT-IF (--legacy): unordered client writes, no trigger. ' : 'ordered client update chain + guard_recording_session_state trigger. '}RecordingSessionContext.jsx client writes, deepgram-transcription-callback, apply_audio_note_enhancement_v2`,
     bound: `${SCRIPTS.length} user scripts x ${PIPELINES.length} server pipelines; every arrival order of in-flight client writes`,
     statesExplored: states,
     invariants: Object.entries(INVARIANTS).map(([id, says]) => ({ id, says, holds: !found.some((k) => k.startsWith(id)) })),
@@ -122,4 +135,4 @@ const summary = {
 };
 if (process.argv.includes('--trace')) for (const v of summary.violations) console.error(`\n${v.key} [${v.scenario}]\n  ${v.trace.join('\n  ')}`);
 console.log(JSON.stringify(summary, null, 2));
-process.exit(summary.baseline.new.length ? 1 : summary.baseline.fixed.length ? 2 : 0);
+process.exit(LEGACY ? 0 : summary.baseline.new.length ? 1 : summary.baseline.fixed.length ? 2 : 0);

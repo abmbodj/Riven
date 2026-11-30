@@ -51,7 +51,7 @@ states. For the replay-scheduler checkers (Stripe, groups), it counts complete s
 | 5 | Job never finishes | Lost dispatch, or killed non-lecture job, orphaned forever | model | `J5` — **fixed** (`aiJobMaintenanceCore`, cron for all kinds; `ai-job-recovery`) |
 | 6 | 20+ min delay, audio transcribed twice | Early Deepgram callback overwritten | model | `J1`, `J2`, `J3` — **fixed** (claim-conditional reporter writes) |
 | 7 | Double XP, lost XP | Duplicate exam-complete, read-modify-write of xp_total, crash between mark and credit | model | `X1 \| *-duplicate-*`, `X2`, `X3` — **fixed** (`award_xp` ledger; `verify-xp-awards --legacy` shows the old behavior) |
-| 8 | Recording row says paused/recording after enhancement | Unordered fire-and-forget session updates; writers break the declared table | confirmed (R1 spec) / model (R2 races) | `R1`, `R2` |
+| 8 | Recording row says paused/recording after enhancement | Unordered fire-and-forget session updates; writers break the declared table | confirmed (R1 spec) / model (R2 races) | `R1`, `R2` — **fixed** (ordered client chain + `guard_recording_session_state` trigger; `recording-state-guard`) |
 | 9 | Group with members but no admin; sole admin can never leave | Concurrent admin leave/remove; no promote endpoint | confirmed | `G1`, `G5` — **fixed** (locked `group_leave`/`group_remove_member`; sole admin leaving promotes the oldest member; `group-integrity`) |
 | 10 | Failing job never expires | Reclaim renews `retry_until` and resets `attempt_count` | confirmed | `J4` — **fixed** (window kept, reclaims counted and capped) |
 | 11 | "Notes enhanced" toast shown twice | Re-tracking clears `locallyResolvedEnhancementJobsRef` | model | `U3` — **fixed** with #3 |

@@ -26,14 +26,12 @@ stateDiagram-v2
     Stopped --> TranscriptReady: Deepgram callback [live transcript unhealthy]
     Stopped --> Complete: enhancement RPC [live transcript healthy]
     TranscriptReady --> Complete: enhancement RPC
-    Stopped --> Paused: late fire-and-forget write lands
-    Complete --> Recording: late fire-and-forget write lands
+    Stopped --> Complete: enhancement RPC (declared since 2026-11-30)
     note right of Stopped
-        UNSAFE (verify-recording-session R1/R2):
-        pause/resume writes are not awaited by stop,
-        so they can land after stopped or complete.
-        stopped -> complete and transcript_ready -> complete
-        are also rejected by recordingSessionV2 (needs enhancing).
+        Fixed 2026-11-30 (verify-recording-session R1/R2 hold):
+        client state writes are one ordered chain awaited by stop,
+        and the guard_recording_session_state trigger keeps the old
+        state for any undeclared change (late writes from old builds).
     end note
 ```
 
@@ -58,15 +56,14 @@ stateDiagram-v2
     Running --> Queued: retryable provider error / backoff (buildAiJobRetrySchedule)
     Running --> Failed: non-retryable error
     Queued --> Failed: cron expiry [retry_until <= now]
-    Completed --> Running: late blind write from first worker
     note right of Queued
-        UNSAFE (verify-ai-jobs J5): if the first dispatch is lost,
-        retry_until is NULL so the cron never dispatches or expires it.
+        Fixed 2026-11-30 (verify-ai-jobs J1-J5 hold): the cron re-sends
+        lost dispatches for every kind (planAiJobMaintenance).
     end note
     note left of AwaitingCallback
-        UNSAFE (J1/J2/J3): a callback landing before the
-        awaiting_callback write is overwritten by it.
-        J4: reclaim renews retry_until and resets attempt_count.
+        Worker writes require its claim_id and a live status, so a
+        callback that re-queued the job is never overwritten.
+        Reclaims keep retry_until and are capped at 5.
     end note
 ```
 

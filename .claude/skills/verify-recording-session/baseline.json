@@ -1,15 +1,4 @@
 {
-  "knownViolations": [
-    "R1-only-declared-transitions | apply_audio_note_enhancement_v2 wrote stopped -> complete, which applyRecordingEvent rejects",
-    "R1-only-declared-transitions | apply_audio_note_enhancement_v2 wrote transcript_ready -> complete, which applyRecordingEvent rejects",
-    "R1-only-declared-transitions | client wrote preflight -> paused, which applyRecordingEvent rejects",
-    "R1-only-declared-transitions | client wrote preflight -> stopped, which applyRecordingEvent rejects",
-    "R1-only-declared-transitions | client wrote stopped -> paused, which applyRecordingEvent rejects",
-    "R1-only-declared-transitions | client wrote stopped -> recording, which applyRecordingEvent rejects",
-    "R1-only-declared-transitions | client wrote transcript_ready -> paused, which applyRecordingEvent rejects",
-    "R1-only-declared-transitions | client wrote transcript_ready -> recording, which applyRecordingEvent rejects",
-    "R2-ends-complete | all writes landed, row ends in 'paused'",
-    "R2-ends-complete | all writes landed, row ends in 'recording'"
-  ],
+  "knownViolations": [],
   "note": "Violations at the sync commit in SKILL.md. Remove an entry only after the fix is merged and the checker lists it under baseline.fixed."
 }
