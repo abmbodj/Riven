@@ -311,6 +311,9 @@ export const api = {
     updateRecordingSession: (sessionId, updates) => isLoggedIn()
         ? serverApi.updateRecordingSession(sessionId, updates)
         : Promise.reject(new Error('Must be logged in to update recordings')),
+    updateLiveRecordingSession: (sessionId, updates) => isLoggedIn()
+        ? serverApi.updateLiveRecordingSession(sessionId, updates)
+        : Promise.reject(new Error('Must be logged in to update recordings')),
     uploadRecordingChunk: (sessionId, descriptor, blob) => isLoggedIn()
         ? serverApi.uploadRecordingChunk(sessionId, descriptor, blob)
         : Promise.reject(new Error('Must be logged in to upload recordings')),

@@ -34,8 +34,10 @@ export default async function ({ page, step, expect, signIn, sql, fakeCalls, dee
 
   await step('recording session, chunks and transcript were saved', async () => {
     await expect.poll(async () => (await sql('select state from public.recording_sessions where note_id = $1', [noteId]))[0]?.state, { timeout: 30_000 }).toBe('stopped');
-    const [session] = await sql('select id, state, manifest_chunk_count from public.recording_sessions where note_id = $1', [noteId]);
+    const [session] = await sql('select id, state, manifest_chunk_count, started_at is not null as started from public.recording_sessions where note_id = $1', [noteId]);
     expect(session.manifest_chunk_count).toBeGreaterThan(0);
+    // The recorder's live 'recording' update (queued, live-only) reached the row.
+    expect(session.started).toBe(true);
     const [segments] = await sql('select count(*)::int as n from public.transcript_segments where session_id = $1', [session.id]);
     expect(segments.n).toBeGreaterThan(0);
     const [objects] = await sql("select count(*)::int as n from storage.objects where bucket_id = 'recording-chunks'");

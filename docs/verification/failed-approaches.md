@@ -28,3 +28,12 @@ a TLS-intercepting proxy, open-file hard limit 20000).
 Superseded by `docs/verification/schema-drift.md`, built from read-only catalog queries
 against production on 2026-11-29. One earlier guess here was wrong: production's
 `users.password` is NOT NULL; the `handle_new_user` signup trigger fills a placeholder.
+
+## 17. Trusting a journey run right after editing client modules
+
+A journey started seconds after editing `client/src/api.js` ran against a Vite dev server
+that had not yet picked up the new export, so the recorder's `updateLiveRecordingSession`
+call threw (swallowed by the update chain) and `started_at` stayed null while the journey
+still passed. Rerunning gave the right result. Journeys now assert the side effect
+(`audio-to-notes` checks `started_at`); when a DB result looks wrong right after an edit,
+rerun before debugging.

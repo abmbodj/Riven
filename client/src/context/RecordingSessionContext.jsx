@@ -111,11 +111,17 @@ export function RecordingSessionProvider({ children, services = null }) {
     // Remote session updates go out one at a time, in the order the student acted, so a slow
     // 'paused' can never land after a later 'recording' or 'stopped' (findings #8). The DB
     // trigger guard_recording_session_state is the backstop for older builds.
+    // Each request is also conditional on the session still being live (an update that lands
+    // after stop changes nothing), and finalize retires the chain (see finalizeRemoteSession).
     const remoteUpdateChainRef = useRef(Promise.resolve());
+    const remoteUpdateEpochRef = useRef(0);
     const queueRemoteSessionUpdate = useCallback((updates) => {
+        const epoch = remoteUpdateEpochRef.current;
         const next = remoteUpdateChainRef.current
             .then(() => serverSessionPromiseRef.current)
-            .then((remote) => (remote?.id ? serviceRef.current.apiClient.updateRecordingSession(remote.id, updates) : null))
+            .then((remote) => (remote?.id && epoch === remoteUpdateEpochRef.current
+                ? serviceRef.current.apiClient.updateLiveRecordingSession(remote.id, updates)
+                : null))
             .catch(() => {});
         remoteUpdateChainRef.current = next;
         return next;
@@ -422,13 +428,17 @@ export function RecordingSessionProvider({ children, services = null }) {
         };
         // Earlier state updates (start/pause/resume) should land before 'stopped', but a hung
         // request must not hold the recording hostage: after REMOTE_UPDATE_DRAIN_TIMEOUT_MS we
-        // finalize anyway, and the DB guard rejects the stale update if it lands later.
+        // finalize anyway. Then the chain is retired: updates still queued are dropped, the
+        // next recording starts a fresh chain instead of waiting behind a hung request, and a
+        // hung request that lands after stop matches no live row (updateLiveRecordingSession).
         let drainTimer;
         await Promise.race([
             remoteUpdateChainRef.current,
             new Promise((resolve) => { drainTimer = setTimeout(resolve, REMOTE_UPDATE_DRAIN_TIMEOUT_MS); }),
         ]);
         clearTimeout(drainTimer);
+        remoteUpdateEpochRef.current += 1;
+        remoteUpdateChainRef.current = Promise.resolve();
         await serviceRef.current.apiClient.updateRecordingSession(remoteSession.id, { sourceConfig });
         await serviceRef.current.apiClient.finalizeRecordingSession(remoteSession.id, {
             durationMs: durationRef.current * 1000,

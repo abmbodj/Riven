@@ -47,6 +47,7 @@ const {
       uploadRecordingChunk: vi.fn(async () => ({ upload_state: 'verified' })),
       upsertTranscriptSegments: vi.fn(async () => []),
       updateRecordingSession: vi.fn(async () => ({})),
+      updateLiveRecordingSession: vi.fn(async () => ({})),
       finalizeRecordingSession: vi.fn(async () => ({})),
       getVerifiedRecordingChunkCount: vi.fn(async () => null),
       getTranscriptSegments: vi.fn(async () => []),
@@ -448,7 +449,7 @@ describe('RecordingSessionProvider', () => {
     expect(recordingApiMock.uploadRecordingChunk).toHaveBeenCalledTimes(1);
 
     // The 'paused' update never answers (a dead connection with no fetch timeout).
-    recordingApiMock.updateRecordingSession.mockImplementationOnce(() => new Promise(() => {}));
+    recordingApiMock.updateLiveRecordingSession.mockImplementationOnce(() => new Promise(() => {}));
     fireEvent.click(screen.getByRole('button', { name: /pause recording/i }));
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /stop recording/i }));
@@ -463,6 +464,18 @@ describe('RecordingSessionProvider', () => {
     expect(recordingApiMock.finalizeRecordingSession).toHaveBeenCalledWith(
       'server-session-1',
       expect.anything(),
+    );
+
+    // The next recording does not queue behind the request that never answered.
+    recordingApiMock.createRecordingSession.mockResolvedValueOnce({ id: 'server-session-2' });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /start recording/i }));
+      await flushMicrotasks();
+    });
+    await act(async () => { await flushMicrotasks(); });
+    expect(recordingApiMock.updateLiveRecordingSession).toHaveBeenCalledWith(
+      'server-session-2',
+      expect.objectContaining({ state: 'recording' }),
     );
   });
 

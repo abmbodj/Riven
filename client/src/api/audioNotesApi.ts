@@ -86,7 +86,7 @@ export type RecordingSessionUpdates = {
 };
 
 /** Only the listed camelCase fields are sent; anything else is ignored. */
-export const updateRecordingSession = async (sessionId: string, updates: RecordingSessionUpdates = {}) => {
+const toRecordingSessionPayload = (updates: RecordingSessionUpdates) => {
   // Only fields the caller passed are sent (same request body as the old key-filtered map).
   const payload: Row = {};
   if (updates.state !== undefined) payload.state = updates.state;
@@ -103,12 +103,36 @@ export const updateRecordingSession = async (sessionId: string, updates: Recordi
   if (updates.lastErrorCode !== undefined) payload.last_error_code = updates.lastErrorCode;
   if (updates.sourceConfig !== undefined) payload.source_config = updates.sourceConfig;
   if (updates.languageConfig !== undefined) payload.language_config = updates.languageConfig;
+  return payload;
+};
+
+export const updateRecordingSession = async (sessionId: string, updates: RecordingSessionUpdates = {}) => {
   const { data, error } = await supabase
     .from('recording_sessions')
-    .update(payload)
+    .update(toRecordingSessionPayload(updates))
     .eq('id', sessionId)
     .select()
     .single();
+  if (error) throwPostgrestError(error);
+  return data;
+};
+
+const LIVE_RECORDING_STATES = ['preflight', 'recording', 'paused', 'reconnecting'];
+
+/**
+ * An update from the live recorder (start/pause/resume, live-transcription health): applied
+ * only while the session is still being recorded, judged when the request reaches the
+ * database, so one that arrives after the recording was stopped changes nothing.
+ * Resolves to the updated row, or null when the session is no longer live.
+ */
+export const updateLiveRecordingSession = async (sessionId: string, updates: RecordingSessionUpdates = {}) => {
+  const { data, error } = await supabase
+    .from('recording_sessions')
+    .update(toRecordingSessionPayload(updates))
+    .eq('id', sessionId)
+    .in('state', LIVE_RECORDING_STATES)
+    .select()
+    .maybeSingle();
   if (error) throwPostgrestError(error);
   return data;
 };
