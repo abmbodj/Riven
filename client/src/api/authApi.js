@@ -47,6 +47,8 @@ export * from './groupsApi';
 export * from './groupChatApi';
 export * from './organizeApi';
 export * from './classesApi';
+export * from './notesApi';
+export * from './examsApi';
 import { getSafeStorage } from '../lib/authPersistence';
 import {
     DEPRECATED_DEFAULT_THEME_NAMES,
@@ -57,7 +59,6 @@ import {
 import { normalizeGradientRecipe } from '../utils/themeGradientRecipe.js';
 import {
     isSharedMessageType,
-    normalizeRichTextDoc,
     normalizeSharedPayload,
     serializeSharedPayload,
 } from '../utils/sharedResources.js';
@@ -1062,106 +1063,7 @@ export const warmupAiFunctions = (...functionNames) => {
     }
 };
 
-// --- Notes (PostgREST) ---
-
-export const getNotes = async (classId) => {
-    // List projection: exclude the heavy `content` JSONB (the note body) — the notes
-    // list only renders title / class / source / date. getNote() fetches full content
-    // for the editor/detail view.
-    let query = supabase.from('notes').select('id, user_id, title, class_id, audio_url, source_type, created_at, updated_at').order('updated_at', { ascending: false });
-    if (classId) query = query.eq('class_id', classId);
-    const { data, error } = await query;
-    if (error) _sbThrow(error);
-    return data || [];
-};
-
-export const getNote = async (id) => {
-    const { data, error } = await supabase
-        .from('notes')
-        .select('*')
-        .eq('id', id)
-        .single();
-    if (error) _sbThrow(error);
-    return data;
-};
-
-export const createNote = async (title, content, classId) => {
-    const userId = await getAppUserId();
-    const { data, error } = await supabase
-        .from('notes')
-        .insert({
-            user_id: userId,
-            title: title || 'Untitled',
-            content: normalizeRichTextDoc(content),
-            class_id: classId || null,
-        })
-        .select()
-        .single();
-    if (error) _sbThrow(error);
-    return data;
-};
-
-export const updateNote = async (id, updates) => {
-    const payload = {};
-    if (updates.title !== undefined) payload.title = updates.title;
-    if (updates.content !== undefined) payload.content = updates.content;
-    if (updates.class_id !== undefined) payload.class_id = updates.class_id;
-    const { data, error } = await supabase
-        .from('notes')
-        .update(payload)
-        .eq('id', id)
-        .select()
-        .single();
-    if (error) _sbThrow(error);
-    return data;
-};
-
-export const deleteNote = async (id) => {
-    const { error } = await supabase.from('notes').delete().eq('id', id);
-    if (error) _sbThrow(error);
-    return { message: 'Note deleted' };
-};
-
-export const uploadNoteAudio = async (noteId, audioBlob) => {
-    const userId = await getAppUserId();
-    let ext = 'webm';
-    if (audioBlob.type === 'audio/aac') ext = 'aac';
-    else if (audioBlob.type === 'audio/mp4' || audioBlob.type === 'audio/m4a' || audioBlob.type === 'audio/x-m4a') ext = 'm4a';
-    else if (audioBlob.type === 'audio/ogg' || audioBlob.type === 'audio/ogg;codecs=opus') ext = 'ogg';
-
-    const path = `${userId}/${noteId}.${ext}`;
-    const contentType = audioBlob.type || 'audio/webm';
-
-    const { error } = await supabase.storage
-        .from('note-audio')
-        .upload(path, audioBlob, {
-            contentType: contentType,
-            upsert: true,
-        });
-    if (error) _sbThrow(error);
-    return { path };
-};
-
-export const createNoteAudioSignedUrl = async (audioPath, expiresIn = 3600) => {
-    const normalizedPath = String(audioPath || '').trim();
-    if (!normalizedPath) return null;
-    const { data, error } = await supabase.storage
-        .from('note-audio')
-        .createSignedUrl(normalizedPath, expiresIn);
-    if (error) _sbThrow(error);
-    return data?.signedUrl || null;
-};
-
-export const deleteNoteAudio = async (audioPath) => {
-    const normalizedPath = String(audioPath || '').trim();
-    if (!normalizedPath) return { path: null };
-
-    const { error } = await supabase.storage
-        .from('note-audio')
-        .remove([normalizedPath]);
-    if (error) _sbThrow(error);
-    return { path: normalizedPath };
-};
+// Notes and note audio: ./notesApi.ts (RIV-025); re-exported at the top of this file.
 
 // --- Classroom audio notes v2 ---
 
@@ -1651,122 +1553,7 @@ export const assistStudyCoach = async (payload) => authFetch('/study/assist', {
     body: JSON.stringify(payload || {}),
 });
 
-// --- Mock Exams (PostgREST) ---
-
-export const getMockExams = async (classId) => {
-    // List projection: exclude the heavy `questions` JSONB — question_count and
-    // short_answer_count are DB-generated columns the list badges read instead.
-    // getMockExam() (single row) still fetches full `questions` for taking/grading.
-    let query = supabase.from('mock_exams').select('id, title, source_type, class_id, created_at, exam_mode, question_count, short_answer_count').order('created_at', { ascending: false });
-    if (classId) query = query.eq('class_id', classId);
-    const { data, error } = await query;
-    if (error) _sbThrow(error);
-    return data || [];
-};
-
-export const getMockExam = async (id) => {
-    const { data, error } = await supabase
-        .from('mock_exams')
-        .select('*')
-        .eq('id', id)
-        .single();
-    if (error) _sbThrow(error);
-    return data;
-};
-
-export const deleteMockExam = async (id) => {
-    const { error } = await supabase.from('mock_exams').delete().eq('id', id);
-    if (error) _sbThrow(error);
-    return { message: 'Mock exam deleted' };
-};
-
-// --- Exam Blueprints: reusable "style profiles" extracted from an uploaded past exam ---
-
-export const extractExamBlueprint = ({ notes, file, name, classId, sourceExamTitle } = {}) =>
-    edgeFunctionFetch('extract-exam-blueprint', { body: { notes, file, name, classId, sourceExamTitle } });
-
-export const getExamBlueprints = async (classId) => {
-    let query = supabase.from('exam_blueprints').select('*').order('created_at', { ascending: false });
-    if (classId) query = query.eq('class_id', classId);
-    const { data, error } = await query;
-    if (error) _sbThrow(error);
-    return data || [];
-};
-
-export const deleteExamBlueprint = async (id) => {
-    const { error } = await supabase.from('exam_blueprints').delete().eq('id', id);
-    if (error) _sbThrow(error);
-    return { message: 'Blueprint deleted' };
-};
-
-// --- Exam Attempts (PostgREST) ---
-
-/**
- * @param {string} examId
- * @param {number} score
- * @param {number} total
- * @param {unknown[]} answers
- * @param {{ durationSeconds?: number | null, topicBreakdown?: Record<string, unknown> | null, examTitle?: string | null, classId?: string | null, examMode?: string, attemptId?: string | null }} [options]
- */
-export const createExamAttempt = async (
-    examId,
-    score,
-    total,
-    answers,
-    {
-        durationSeconds,
-        topicBreakdown,
-        examTitle = null,
-        classId = null,
-        examMode = 'standard',
-        attemptId = null,
-    } = {},
-) => {
-    const userId = await getAppUserId();
-    const insertData = {
-        // A client-chosen id makes a retried save idempotent: if the first insert committed
-        // but its response was lost, the retry finds that row instead of inserting a second
-        // attempt (which would also earn XP twice).
-        ...(attemptId ? { id: attemptId } : {}),
-        user_id: userId,
-        exam_id: examId,
-        exam_source_id: examId,
-        score,
-        total,
-        answers: answers || [],
-        exam_title: examTitle,
-        class_id: classId,
-        exam_mode: examMode || 'standard',
-    };
-    if (durationSeconds != null) insertData.duration_seconds = durationSeconds;
-    if (topicBreakdown) insertData.topic_breakdown = topicBreakdown;
-    const { data, error } = await supabase
-        .from('exam_attempts')
-        .insert(insertData)
-        .select()
-        .single();
-    if (error?.code === '23505' && attemptId) {
-        const { data: existing, error: readError } = await supabase
-            .from('exam_attempts')
-            .select()
-            .eq('id', attemptId)
-            .single();
-        if (readError) _sbThrow(readError);
-        return existing;
-    }
-    if (error) _sbThrow(error);
-    return data;
-};
-
-export const getExamAttempts = async (examId) => {
-    const { data, error } = await supabase
-        .from('exam_attempts')
-        .select('*')
-        .eq('exam_id', examId)
-        .order('completed_at', { ascending: false });
-    if (error) _sbThrow(error);
-    return data || [];
-};
+// Mock exams, blueprints, exam attempts: ./examsApi.ts (RIV-025); re-exported at the top of this file.
 
 // --- Topic Mastery (PostgREST) ---
 
