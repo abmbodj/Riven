@@ -20,6 +20,7 @@ a TLS-intercepting proxy, open-file hard limit 20000).
 | 12 | Concurrent first requests to one function | Second request saw another module's handler (`did not call Deno.serve`) | Serialized imports, one load promise per function |
 | 13 | Asserting a study session after `page.goto` away | Study mode saves on unmount; a hard reload never saves | Leave through the app's **Back to Deck** link |
 | 14 | run-ai-job claim as a single CAS on `status='queued' AND updated_at=<read>` (no retry) | `youtube-import` flaked (1 of 2 derived jobs never ran): any touch of a queued row between read and claim made the worker give up, leaving the job for the 2-minute lost-dispatch cron, past the journey's 120 s | Re-read and retry the claim up to 3 times while the row is still queued |
+| 15 | Treating every `youtube-import` miss as the claim race (#14) | It recurred after the claim retry; the edge log showed `run-ai-job` failing on `An invalid response was received from the upstream server` (the local gateway returning 502 while many journeys run). Non-lecture jobs fail instead of retrying by design, so the journey sees 1 of 2 results | Not a code bug: passes alone (3/3). Run with `--retry 1` in full-suite runs; if it ever fails alone, look at the job's `error_payload` before the next reset |
 
 ## Schema drift
 

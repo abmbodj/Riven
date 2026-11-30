@@ -4,30 +4,24 @@ import { throwPostgrestError as _sbThrow } from './core/postgrestError';
 import { safeFetchObject } from './core/safeFetch';
 import { getAppUserId, registerCurrentUserLoader } from './core/appUser';
 import { getClasses } from './classesApi';
+import { createAiJob } from './aiApi';
 import {
     applyAuthPersistenceOption,
     authFetch,
     buildAuthRedirectUrl,
     cacheGoogleOAuthBridgeTokenFromSession,
-    canAttemptSupabaseSessionBridge,
     clearGoogleOAuthBridgeToken,
     EDGE_FUNCTION_AUTH_HEADER,
     edgeFunctionFetch,
-    forceReauth,
     getActiveSupabaseSession,
     getApiBase,
-    getSupabaseAnonKey,
-    getSupabaseUrl,
     getToken,
     hydrateSupabaseSessionFromBridge,
     isGoogleOAuthSession,
     isLegacyAuthBridgeEnabled,
     isLegacyTokenHash,
-    resolveEdgeFunctionToken,
     rememberAppUserId,
     setToken,
-    shouldForceReauthFromEdgeError,
-    shouldPreserveSessionOnBridgeFailure,
     AUTH_SESSION_EXPIRED_CODE,
 } from './core/session';
 export {
@@ -49,6 +43,7 @@ export * from './organizeApi';
 export * from './classesApi';
 export * from './notesApi';
 export * from './examsApi';
+export * from './aiApi';
 import { getSafeStorage } from '../lib/authPersistence';
 import {
     DEPRECATED_DEFAULT_THEME_NAMES,
@@ -786,282 +781,8 @@ const buildWeeklyBreakdownTemplate = (timeZone, now = new Date()) => {
 // Folders, tags: ./organizeApi.ts. Classes, assignments, schedule, calendar sources and
 // Canvas: ./classesApi.ts (RIV-025); re-exported at the top of this file.
 
-// --- AI Generation ---
-export const getAILimits = () => edgeFunctionFetch('ai-limits', { method: 'GET' });
-
-export const generateAiDeck = (notes, file, deckName, classId, className, subject) =>
-    edgeFunctionFetch('generate-deck', { body: { notes, file, deckName, classId, className, subject } });
-
-export const generateAiClass = (notes, file) =>
-    edgeFunctionFetch('generate-class', { body: { notes, file } });
-
-export const generateAiGuide = (notes, file, title, noteId, classId, className, replaceGuideId = null, coachConfig = null, subject = null) =>
-    edgeFunctionFetch('generate-guide', { body: { notes, file, title, noteId, classId, className, replaceGuideId, coachConfig, subject } });
-
-export const generateAiExam = (notes, file, title, sourceType, sourceId, classId, className, { examMode, weakTopics, subject, blueprintId } = {}) =>
-    edgeFunctionFetch('generate-exam', { body: { notes, file, title, sourceType, sourceId, classId, className, examMode, weakTopics, subject, blueprintId } });
-
-export const gradeShortAnswer = (question, studentAnswer, correctAnswer, gradingRubric) =>
-    edgeFunctionFetch('grade-answer', { body: { question, studentAnswer, correctAnswer, gradingRubric } });
-
-export const gradeTutorAnswer = (payload) =>
-    edgeFunctionFetch('grade-tutor-answer', { body: payload });
-
-export const tutorChat = (payload) =>
-    edgeFunctionFetch('tutor-chat', { body: payload });
-
-export const generateFromYoutube = (youtubeUrl, type, { title, classId, deckName, className, subject } = {}) =>
-    edgeFunctionFetch('generate-from-youtube', { body: { youtubeUrl, type, title, classId, deckName, className, subject } });
-
-// --- AI Generation (Streaming) ---
-
-const edgeFunctionStreamFetch = async (functionName, { body, allowBridgeRetry = true } = {}) => {
-    const supabaseUrl = getSupabaseUrl();
-    const anonKey = getSupabaseAnonKey();
-    const accessToken = await resolveEdgeFunctionToken(supabaseUrl);
-    const response = await fetch(`${supabaseUrl}/functions/v1/${functionName}`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            apikey: anonKey,
-            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-            ...(accessToken ? { [EDGE_FUNCTION_AUTH_HEADER]: accessToken } : {}),
-        },
-        body: JSON.stringify({ ...(body || {}), stream: true }),
-    });
-
-    if (!response.ok) {
-        const contentType = response.headers.get('content-type') || '';
-        let errorBody = {};
-        if (contentType.includes('application/json')) {
-            const text = await response.text().catch(() => '');
-            errorBody = text ? JSON.parse(text) : {};
-        } else {
-            const text = await response.text().catch(() => '');
-            errorBody = text ? { message: text } : {};
-        }
-        const message = errorBody.error || errorBody.message || 'Edge function request failed';
-        const err = new Error(message);
-        err.status = response.status;
-        err.code = errorBody.code;
-        err.body = errorBody;
-
-        if (allowBridgeRetry && shouldForceReauthFromEdgeError(response.status, message)) {
-            let bridgeAttemptFailed = false;
-            const bridgedSession = await hydrateSupabaseSessionFromBridge().catch((bridgeError) => {
-                if (shouldPreserveSessionOnBridgeFailure(bridgeError)) {
-                    console.warn('[authApi] Supabase auth bridge unavailable during stream request; preserving current session state.', bridgeError);
-                    return null;
-                }
-                bridgeAttemptFailed = true;
-                return null;
-            });
-            if (bridgedSession?.access_token) {
-                return edgeFunctionStreamFetch(functionName, { body, allowBridgeRetry: false });
-            }
-
-            if (canAttemptSupabaseSessionBridge() && !bridgeAttemptFailed) {
-                throw err;
-            }
-        }
-
-        if (shouldForceReauthFromEdgeError(response.status, message)) {
-            await forceReauth();
-            err.code = AUTH_SESSION_EXPIRED_CODE;
-            err.message = 'Session expired. Please sign in again.';
-        }
-
-        throw err;
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-
-    // If no SSE bytes arrive within this window, cancel the reader and surface a retriable error.
-    // Per-card keep-alive newlines arrive every ~10s on a healthy run, so this only fires when
-    // the server is genuinely stuck or the edge function was killed.
-    const STREAM_IDLE_TIMEOUT_MS = 60_000;
-
-    const makeIdleRace = () => {
-        let timerId;
-        const promise = new Promise((_, reject) => {
-            timerId = setTimeout(() => {
-                reader.cancel();
-                const err = new Error('Generation timed out. Please try again.');
-                err.status = 504;
-                reject(err);
-            }, STREAM_IDLE_TIMEOUT_MS);
-        });
-        return { promise, cancel: () => clearTimeout(timerId) };
-    };
-
-    return {
-        async *chunks() {
-            let buffer = '';
-            while (true) {
-                const idle = makeIdleRace();
-                let done, value;
-                try {
-                    ({ done, value } = await Promise.race([reader.read(), idle.promise]));
-                } finally {
-                    idle.cancel();
-                }
-                if (done) break;
-                buffer += decoder.decode(value, { stream: true });
-
-                const events = buffer.split('\n\n');
-                buffer = events.pop(); // incomplete event stays in buffer
-
-                for (const eventBlock of events) {
-                    if (!eventBlock.trim()) continue;
-                    const lines = eventBlock.split('\n');
-                    let eventType = 'chunk';
-                    let data = '';
-                    for (const line of lines) {
-                        if (line.startsWith('event: ')) eventType = line.slice(7);
-                        if (line.startsWith('data: ')) data = line.slice(6);
-                    }
-                    if (data) {
-                        try {
-                            yield { type: eventType, data: JSON.parse(data) };
-                        } catch {
-                            // Skip malformed events
-                        }
-                    }
-                }
-            }
-        },
-        abort: () => {
-            reader.cancel();
-        },
-    };
-};
-
-export const generateAiDeckStream = (notes, file, deckName, classId, className, subject, noteId = null) =>
-    edgeFunctionStreamFetch('generate-deck', { body: { notes, file, deckName, classId, className, subject, noteId } });
-
-export const generateAiGuideStream = (notes, file, title, noteId, classId, className, replaceGuideId = null, coachConfig = null, subject = null) =>
-    edgeFunctionStreamFetch('generate-guide', { body: { notes, file, title, noteId, classId, className, replaceGuideId, coachConfig, subject } });
-
-export const generateAiExamStream = (notes, file, title, sourceType, sourceId, classId, className, { examMode, weakTopics, subject, blueprintId } = {}) =>
-    edgeFunctionStreamFetch('generate-exam', { body: { notes, file, title, sourceType, sourceId, classId, className, examMode, weakTopics, subject, blueprintId } });
-
-export const generateFromYoutubeStream = (youtubeUrl, type, { title, classId, deckName, className, subject } = {}) =>
-    edgeFunctionStreamFetch('generate-from-youtube', { body: { youtubeUrl, type, title, classId, deckName, className, subject } });
-
-export const enhanceNoteWithAudioStream = (noteId, audioPath, userNotes, title, className, subject) =>
-    edgeFunctionStreamFetch('enhance-notes', { body: { noteId, audioPath, userNotes, title, className, subject } });
-
-export const createAiJob = (kind, payload = {}) =>
-    edgeFunctionFetch('create-ai-job', { body: { kind, payload } });
-
-export const getAiJob = async (jobId) => {
-    const { data, error } = await supabase
-        .from('ai_jobs')
-        .select('*')
-        .eq('id', jobId)
-        .maybeSingle();
-
-    if (error) _sbThrow(error);
-    return data || null;
-};
-
-export const listAiJobs = async ({
-    kind,
-    status,
-    statuses,
-    targetType,
-    targetId,
-    sourceKey,
-    limit,
-} = {}) => {
-    let query = supabase
-        .from('ai_jobs')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-    // Background RAG indexing jobs are plumbing, not user-visible AI history.
-    if (kind) query = query.eq('kind', kind);
-    else query = query.neq('kind', 'source_ingest');
-    if (Array.isArray(statuses) && statuses.length > 0) query = query.in('status', statuses);
-    else if (status) query = query.eq('status', status);
-    if (targetType) query = query.eq('target_type', targetType);
-    if (targetId !== undefined && targetId !== null && targetId !== '') query = query.eq('target_id', String(targetId));
-    if (sourceKey) query = query.eq('source_key', sourceKey);
-    if (limit) query = query.limit(limit);
-
-    const { data, error } = await query;
-    if (error) _sbThrow(error);
-    return data || [];
-};
-
-export const subscribeToAiJob = (jobId, handlers = {}) => {
-    const channel = supabase
-        .channel(`ai_job_${jobId}`)
-        .on('postgres_changes', {
-            event: '*',
-            schema: 'public',
-            table: 'ai_jobs',
-            filter: `id=eq.${jobId}`,
-        }, (payload) => {
-            if (payload.eventType === 'DELETE') {
-                handlers.onDelete?.(payload.old, payload);
-                return;
-            }
-
-            handlers.onUpdate?.(payload.new, payload);
-
-            if (payload?.new?.status === 'completed') {
-                handlers.onComplete?.(payload.new, payload);
-            }
-
-            if (payload?.new?.status === 'failed' || payload?.new?.status === 'cancelled') {
-                handlers.onError?.(payload.new, payload);
-            }
-        });
-
-    channel.subscribe();
-    return () => supabase.removeChannel(channel);
-};
-
-export const subscribeToAiJobsForUser = (handlers = {}) => {
-    const channel = supabase
-        .channel('ai_jobs_user')
-        .on('postgres_changes', {
-            event: '*',
-            schema: 'public',
-            table: 'ai_jobs',
-        }, (payload) => {
-            if (payload.eventType === 'DELETE') {
-                handlers.onDelete?.(payload.old, payload);
-                return;
-            }
-
-            handlers.onUpdate?.(payload.new, payload);
-
-            if (payload?.new?.status === 'completed') {
-                handlers.onComplete?.(payload.new, payload);
-            }
-
-            if (payload?.new?.status === 'failed' || payload?.new?.status === 'cancelled') {
-                handlers.onError?.(payload.new, payload);
-            }
-        });
-
-    channel.subscribe();
-    return () => supabase.removeChannel(channel);
-};
-
-// --- AI Warmup ---
-export const warmupAiFunctions = (...functionNames) => {
-    const supabaseUrl = getSupabaseUrl();
-    for (const fn of functionNames) {
-        fetch(`${supabaseUrl}/functions/v1/${fn}`, {
-            method: 'POST',
-            headers: { 'x-warmup': '1' },
-        }).catch(() => {}); // fire-and-forget
-    }
-};
+// AI generation, streaming, grading, AI jobs and warmup: ./aiApi.ts (transport in
+// ./core/edgeStream.ts) (RIV-025); re-exported at the top of this file.
 
 // Notes and note audio: ./notesApi.ts (RIV-025); re-exported at the top of this file.
 
