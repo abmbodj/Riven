@@ -18,9 +18,11 @@ const errorWithStatus = (message: string, status = 400): ApiError => {
 };
 
 // ---------- weekly summary cache (sessionStorage, 15 min) ----------
+// Keyed by app user id and time zone: keyed by zone alone, the next account signed in in the
+// same tab was served the previous account's summary for up to 15 minutes.
 const WEEKLY_SUMMARY_STORAGE_PREFIX = 'riven:weekly-summary';
 const WEEKLY_SUMMARY_TTL_MS = 15 * 60 * 1000;
-const getWeeklySummaryStorageKey = (timeZone = 'UTC') => `${WEEKLY_SUMMARY_STORAGE_PREFIX}:${timeZone}`;
+const getWeeklySummaryStorageKey = (userId: number, timeZone: string) => `${WEEKLY_SUMMARY_STORAGE_PREFIX}:${userId}:${timeZone}`;
 
 export type WeeklySummary = {
   cards_studied: number;
@@ -40,28 +42,28 @@ const clearWeeklySummaryCache = () => {
   }
 };
 
-const readWeeklySummaryCache = (timeZone: string): WeeklySummary | null => {
+const readWeeklySummaryCache = (userId: number, timeZone: string): WeeklySummary | null => {
   const storage = getSafeStorage('sessionStorage');
   if (!storage) return null;
   try {
-    const raw = storage.getItem(getWeeklySummaryStorageKey(timeZone));
+    const raw = storage.getItem(getWeeklySummaryStorageKey(userId, timeZone));
     if (!raw) return null;
     const parsed: { expiresAt?: number; value?: WeeklySummary } | null = JSON.parse(raw);
     if (!parsed?.expiresAt || Date.now() > parsed.expiresAt) {
-      storage.removeItem(getWeeklySummaryStorageKey(timeZone));
+      storage.removeItem(getWeeklySummaryStorageKey(userId, timeZone));
       return null;
     }
     return parsed.value ?? null;
   } catch {
-    storage.removeItem(getWeeklySummaryStorageKey(timeZone));
+    storage.removeItem(getWeeklySummaryStorageKey(userId, timeZone));
     return null;
   }
 };
 
-const writeWeeklySummaryCache = (timeZone: string, value: WeeklySummary) => {
+const writeWeeklySummaryCache = (userId: number, timeZone: string, value: WeeklySummary) => {
   const storage = getSafeStorage('sessionStorage');
   if (!storage) return;
-  storage.setItem(getWeeklySummaryStorageKey(timeZone), JSON.stringify({
+  storage.setItem(getWeeklySummaryStorageKey(userId, timeZone), JSON.stringify({
     expiresAt: Date.now() + WEEKLY_SUMMARY_TTL_MS,
     value,
   }));
@@ -348,10 +350,10 @@ export const saveStudySession = async (deckId: DeckId, cardsStudied?: number, ca
 
 export const getWeeklySummary = async (timeZone?: unknown): Promise<WeeklySummary> => {
   const normalizedTimeZone = normalizeWeeklySummaryTimeZone(timeZone);
-  const cached = readWeeklySummaryCache(normalizedTimeZone);
+  const appUserId = await getAppUserId();
+  const cached = readWeeklySummaryCache(appUserId, normalizedTimeZone);
   if (cached) return cached;
 
-  const appUserId = await getAppUserId();
   const template = buildWeeklyBreakdownTemplate(normalizedTimeZone);
 
   const { data: deckRows, error: deckError } = await supabase.from('decks').select('id').eq('user_id', appUserId);
@@ -360,7 +362,7 @@ export const getWeeklySummary = async (timeZone?: unknown): Promise<WeeklySummar
   const ownedDeckIds = (deckRows || []).map((deck) => deck.id).filter(Boolean);
   if (ownedDeckIds.length === 0) {
     const emptySummary: WeeklySummary = { cards_studied: 0, accuracy: null, total_minutes: 0, daily_breakdown: template };
-    writeWeeklySummaryCache(normalizedTimeZone, emptySummary);
+    writeWeeklySummaryCache(appUserId, normalizedTimeZone, emptySummary);
     return emptySummary;
   }
 
@@ -408,7 +410,7 @@ export const getWeeklySummary = async (timeZone?: unknown): Promise<WeeklySummar
     daily_breakdown: breakdown,
   };
 
-  writeWeeklySummaryCache(normalizedTimeZone, summary);
+  writeWeeklySummaryCache(appUserId, normalizedTimeZone, summary);
   return summary;
 };
 

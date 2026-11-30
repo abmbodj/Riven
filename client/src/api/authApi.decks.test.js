@@ -436,6 +436,29 @@ describe('authApi decks and study PostgREST', () => {
     vi.useRealTimers();
   });
 
+  it('never serves one account the cached weekly summary of another in the same tab', async () => {
+    const mockSummaryQueries = (deckIds, sessions) => {
+      const deckEq = vi.fn().mockResolvedValue({ data: deckIds.map((id) => ({ id })), error: null });
+      const sessionOrder = vi.fn().mockResolvedValue({ data: sessions, error: null });
+      supabase.from
+        .mockReturnValueOnce({ select: vi.fn().mockReturnValue({ eq: deckEq }) })
+        .mockReturnValueOnce({ select: vi.fn().mockReturnValue({ in: vi.fn().mockReturnValue({ gte: vi.fn().mockReturnValue({ order: sessionOrder }) }) }) });
+      return deckEq;
+    };
+    const recent = new Date().toISOString();
+
+    mockSummaryQueries([7], [{ cards_studied: 9, cards_correct: 9, duration_seconds: 60, created_at: recent }]);
+    expect((await authApi.getWeeklySummary('UTC')).cards_studied).toBe(9);
+
+    // Another account signs in in the same tab.
+    authApi.setToken('other-supabase-token');
+    globalThis.fetch = vi.fn().mockResolvedValue(buildJsonResponse({ id: 77, email: 'other@example.com', username: 'other' }));
+    const deckEq = mockSummaryQueries([], []);
+    const summary = await authApi.getWeeklySummary('UTC');
+    expect(deckEq).toHaveBeenCalledWith('user_id', 77);
+    expect(summary.cards_studied).toBe(0);
+  });
+
   it('returns an empty seven-day weekly summary when the user has no owned decks', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-03-21T12:00:00.000Z'));
