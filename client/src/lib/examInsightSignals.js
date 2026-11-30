@@ -323,6 +323,10 @@ const CRAMMING_PERSONA_KEYS = new Set(['cramming-loop', 'cramming-loop-rushing']
 
 const hasMediumOrHighConfidence = (confidence) => confidence === 'medium' || confidence === 'high';
 
+/**
+ * @param {{ totalAttempts: number, averageScore: number | null, bestScore: number | null, trendDelta: number | null,
+ *   personaKey: string, paceTemperament: any, latestAttempt: any, personaStrengths?: string[] }} input
+ */
 export const buildStrengthInsights = ({
     totalAttempts,
     averageScore,

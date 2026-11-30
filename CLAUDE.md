@@ -14,7 +14,7 @@ groups, gamified garden). Monorepo with three deploy targets.
 - **`supabase/`** — Postgres (RLS on every table) + 35 Deno edge functions +
   migrations. **This is the primary backend.** All AI generation, study sessions,
   groups, admin, payments-sync, and social features route here via
-  `edgeFunctionFetch` (`client/src/api/authApi.js`).
+  `edgeFunctionFetch` (`client/src/api/core/session.ts`).
 - **`server/`** — Express 5 on Render. A **legacy bridge**, not the main backend.
   It handles only: 2FA-enabled OAuth, Canvas/LMS iCal, Stripe checkout/portal,
   hearts, referrals, shared-resource accept, and the Supabase
@@ -31,7 +31,7 @@ those modules runtime-agnostic (no Node-only or Deno-only APIs). Edge-only helpe
 
 | Layer | File | Purpose |
 |---|---|---|
-| Raw API | `client/src/api/authApi.js` | All auth, server, and edge function calls. Private `edgeFunctionFetch(name, opts)` invokes Supabase edge functions. |
+| Raw API | `client/src/api/authApi.js` (barrel over `client/src/api/*.ts`) | All auth, server, and edge function calls. `edgeFunctionFetch(name, opts)` in `api/core/session.ts` invokes Supabase edge functions. |
 | Cache wrapper | `client/src/api.js` | Thin stale-while-revalidate layer above `authApi.js`. Most component reads go here, not directly to authApi. |
 | Offline store | `client/src/db/indexedDB.js` | IndexedDB persistence via `idb`. Seeded by the cache wrapper for offline and first-paint paths. |
 | Shared state | `client/src/context/` | `AuthContext`, `UIContext`, `ToastContext`, `StreakContext`, etc. — consumed via hooks (`useAuth`, `useToast`, …). |
@@ -68,11 +68,18 @@ the 2026-06 remediation. Do not add new feature routes here — add edge functio
 Stripe webhooks are handled only by the `stripe-webhook` edge function (the Express copy
 was removed in 2026-11); verify changes with `riven-verify run stripe-webhook`.
 
-## authApi.js Modularization (RIV-025)
+## Client API modules (RIV-025)
 
-`client/src/api/authApi.js` is actively being split into focused modules. New API
-functions belong in the appropriate sub-module, not appended to the monolith. Tests
-that mock `authApi` must spread the real module:
+`client/src/api/authApi.js` is a barrel: it re-exports the typed domain modules in
+`client/src/api/*.ts` (signInApi, twoFactorApi, passwordResetApi, profileApi, decksApi,
+classesApi, notesApi, audioNotesApi, studyApi, examsApi, examInsightsApi, aiApi, messagesApi,
+groupsApi, groupChatApi, notificationsApi, adminApi, billingApi, ...). Shared transport and
+helpers live in `client/src/api/core/` (session/edge fetch, edgeStream, appUser, userRows,
+json guards, timeZone, postgrestError, safeFetch). New API functions go in the matching
+domain module (new files must be TypeScript), never in the barrel. Type Supabase calls
+against the generated `client/src/types/database.ts` (regenerate with `riven-verify
+gen-types`) and narrow untyped JSON with `core/json.ts`, not casts. Tests that mock
+`authApi` must spread the real module:
 
 ```js
 vi.mock('.../authApi', async (importOriginal) => ({
