@@ -325,39 +325,36 @@ export const reorderCards = async (deckId: DeckId, cardIds: unknown) => {
 };
 
 // ---------- study sessions and stats ----------
-export const saveStudySession = async (deckId: DeckId, cardsStudied?: number, cardsCorrect?: number, durationSeconds?: number, sessionType?: Opt<string>) => {
+/**
+ * Saves a study sitting's running totals. A sitting is one study_sessions row, identified by
+ * its deck and start time (started_at), so repeated saves (every tab hide, a retry after a
+ * lost response, a resumed visit) update that row instead of adding rows; referrals and deck
+ * stats count rows.
+ */
+export const saveStudySitting = async (deckId: DeckId, sittingStartedAt: string, cardsStudied: number, cardsCorrect: number, durationSeconds: number) => {
   const numericDeckId = Number(deckId);
-  const { data, error } = await supabase
+  const totals = {
+    cards_studied: cardsStudied || 0,
+    cards_correct: cardsCorrect || 0,
+    duration_seconds: durationSeconds || 0,
+  };
+  const { data: existing, error: findError } = await supabase
     .from('study_sessions')
-    .insert({
-      deck_id: numericDeckId,
-      cards_studied: cardsStudied || 0,
-      cards_correct: cardsCorrect || 0,
-      duration_seconds: durationSeconds || 0,
-      session_type: sessionType || 'study',
-      xp_earned: 0,
-    })
-    .select()
-    .single();
-  if (error) throwPostgrestError(error);
-
-  const { error: deckError } = await supabase.from('decks').update({ last_studied: new Date().toISOString() }).eq('id', numericDeckId);
-  if (deckError) throwPostgrestError(deckError);
-
-  clearWeeklySummaryCache();
-  return data;
-};
-
-/** Updates a sitting's row with its running totals (StudyMode saves on every tab hide). */
-export const updateStudySession = async (sessionId: number, deckId: DeckId, cardsStudied: number, cardsCorrect: number, durationSeconds: number) => {
-  const numericDeckId = Number(deckId);
-  const { data, error } = await supabase
-    .from('study_sessions')
-    .update({ cards_studied: cardsStudied, cards_correct: cardsCorrect, duration_seconds: durationSeconds })
-    .eq('id', sessionId)
+    .select('id')
     .eq('deck_id', numericDeckId)
-    .select()
-    .single();
+    .eq('started_at', sittingStartedAt)
+    .order('id', { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  if (findError) throwPostgrestError(findError);
+
+  const { data, error } = existing
+    ? await supabase.from('study_sessions').update(totals).eq('id', existing.id).select().single()
+    : await supabase
+      .from('study_sessions')
+      .insert({ deck_id: numericDeckId, ...totals, session_type: 'study', xp_earned: 0, started_at: sittingStartedAt })
+      .select()
+      .single();
   if (error) throwPostgrestError(error);
 
   const { error: deckError } = await supabase.from('decks').update({ last_studied: new Date().toISOString() }).eq('id', numericDeckId);

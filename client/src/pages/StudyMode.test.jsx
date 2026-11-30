@@ -8,8 +8,7 @@ vi.mock('../api', () => ({
     getDeck: vi.fn(),
     getHeartsStatus: vi.fn(),
     reviewCard: vi.fn(),
-    saveStudySession: vi.fn(),
-    updateStudySession: vi.fn(),
+    saveStudySitting: vi.fn(),
     decrementHeart: vi.fn(),
     practiceRefill: vi.fn(),
   },
@@ -100,8 +99,7 @@ describe('StudyMode', () => {
       isUnlimited: true,
     });
     api.reviewCard.mockResolvedValue({});
-    api.saveStudySession.mockResolvedValue({ id: 501 });
-    api.updateStudySession.mockResolvedValue({ id: 501 });
+    api.saveStudySitting.mockResolvedValue({ id: 501 });
     api.decrementHeart.mockResolvedValue({
       hearts: 'Unlimited',
       max: 'Unlimited',
@@ -240,7 +238,7 @@ describe('StudyMode', () => {
       await Promise.resolve();
     });
 
-    expect(api.saveStudySession).toHaveBeenCalledWith('42', 3, 2, 150, 'study');
+    expect(api.saveStudySitting).toHaveBeenCalledWith('42', expect.any(String), 3, 2, 150);
   });
 
   it('saves on pagehide (tab closed) and never counts those cards again on unmount', async () => {
@@ -265,12 +263,12 @@ describe('StudyMode', () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     await act(async () => { vi.advanceTimersByTime(30000); await Promise.resolve(); });
 
-    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
-    expect(api.saveStudySession).toHaveBeenCalledTimes(1);
-    expect(api.saveStudySession).toHaveBeenCalledWith('42', 3, 2, 150, 'study');
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); await Promise.resolve(); });
+    expect(api.saveStudySitting).toHaveBeenCalledTimes(1);
+    expect(api.saveStudySitting).toHaveBeenCalledWith('42', expect.any(String), 3, 2, 150);
 
     await act(async () => { view.unmount(); await Promise.resolve(); });
-    expect(api.saveStudySession).toHaveBeenCalledTimes(1);
+    expect(api.saveStudySitting).toHaveBeenCalledTimes(1);
   });
 
   it('saves a run started with Start fresh after an earlier pagehide save', async () => {
@@ -293,20 +291,21 @@ describe('StudyMode', () => {
       </MemoryRouter>
     );
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
-    expect(api.saveStudySession).toHaveBeenCalledTimes(1);
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); await Promise.resolve(); });
+    expect(api.saveStudySitting).toHaveBeenCalledTimes(1);
 
-    // The counters drop back to 0; the save baseline has to drop with them, or this run's
-    // first 3 cards would be swallowed by the earlier save.
+    // The counters drop back to 0 and a new sitting (its own row) begins.
     fireEvent.click(screen.getAllByRole('button', { name: /start fresh/i })[0]);
     fireEvent.click(screen.getByRole('button', { name: /spaced repetition off/i }));
     fireEvent.click(screen.getByText('Front 1'));
     fireEvent.click(screen.getByRole('button', { name: /easy/i }));
     await act(async () => { await Promise.resolve(); });
 
-    await act(async () => { view.unmount(); await Promise.resolve(); });
-    expect(api.saveStudySession).toHaveBeenCalledTimes(2);
-    expect(api.saveStudySession).toHaveBeenLastCalledWith('42', 1, 1, expect.any(Number), 'study');
+    await act(async () => { view.unmount(); await Promise.resolve(); await Promise.resolve(); });
+    expect(api.saveStudySitting).toHaveBeenCalledTimes(2);
+    expect(api.saveStudySitting).toHaveBeenLastCalledWith('42', expect.any(String), 1, 1, expect.any(Number));
+    const [[, firstSitting], [, secondSitting]] = api.saveStudySitting.mock.calls;
+    expect(secondSitting).not.toBe(firstSitting);
   });
 
   const renderStudy = () => render(
@@ -323,46 +322,67 @@ describe('StudyMode', () => {
     await act(async () => { vi.advanceTimersByTime(700); await Promise.resolve(); });
   };
 
-  it('keeps one study_sessions row per sitting across tab hides', async () => {
+  it('saves one sitting under one start time across tab hides', async () => {
     const view = renderStudy();
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     fireEvent.click(screen.getByRole('button', { name: /spaced repetition off/i }));
     await gradeEasy('Front 1');
 
     await act(async () => { window.dispatchEvent(new Event('pagehide')); await Promise.resolve(); });
-    expect(api.saveStudySession).toHaveBeenCalledTimes(1);
-    expect(api.saveStudySession).toHaveBeenLastCalledWith('42', 1, 1, expect.any(Number), 'study');
-    // The resume snapshot remembers the row, so a later visit keeps updating it.
-    expect(JSON.parse(window.localStorage.getItem('riven-study-session:42')).studySessionId).toBe(501);
+    expect(api.saveStudySitting).toHaveBeenCalledTimes(1);
+    const [[, startedAt]] = api.saveStudySitting.mock.calls;
+    expect(api.saveStudySitting).toHaveBeenLastCalledWith('42', startedAt, 1, 1, expect.any(Number));
+    // The resume snapshot carries the sitting, so a later visit keeps saving into its row.
+    expect(JSON.parse(window.localStorage.getItem('riven-study-session:42')).sittingStartedAt).toBe(startedAt);
 
     await gradeEasy('Front 2');
     await act(async () => { view.unmount(); await Promise.resolve(); await Promise.resolve(); });
-    expect(api.saveStudySession).toHaveBeenCalledTimes(1);
-    expect(api.updateStudySession).toHaveBeenCalledWith(501, '42', 2, 2, expect.any(Number));
+    expect(api.saveStudySitting).toHaveBeenCalledTimes(2);
+    expect(api.saveStudySitting).toHaveBeenLastCalledWith('42', startedAt, 2, 2, expect.any(Number));
   });
 
-  it('updates the saved row when resuming a sitting an earlier visit already saved', async () => {
-    window.localStorage.setItem('riven-study-session:42', JSON.stringify({
-      currentIndex: 0,
-      isShuffled: false,
-      spacedRepetitionMode: true,
-      cardsStudied: 3,
-      cardsCorrect: 2,
-      activeDurationSeconds: 120,
-      cardOrder: ['1', '2'],
-      studySessionId: 99,
-    }));
+  const resumedSnapshot = {
+    currentIndex: 0,
+    isShuffled: false,
+    spacedRepetitionMode: true,
+    cardsStudied: 3,
+    cardsCorrect: 2,
+    activeDurationSeconds: 120,
+    cardOrder: ['1', '2'],
+    sittingStartedAt: '2026-03-10T09:00:00.000Z',
+  };
+
+  it('keeps saving a resumed sitting into the earlier visit\'s row', async () => {
+    window.localStorage.setItem('riven-study-session:42', JSON.stringify(resumedSnapshot));
     const view = renderStudy();
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-    // Nothing new yet: the earlier visit already saved these 3 cards.
-    await act(async () => { window.dispatchEvent(new Event('pagehide')); await Promise.resolve(); });
-    expect(api.saveStudySession).not.toHaveBeenCalled();
-    expect(api.updateStudySession).not.toHaveBeenCalled();
-
     await gradeEasy('Front 1');
     await act(async () => { view.unmount(); await Promise.resolve(); await Promise.resolve(); });
-    expect(api.saveStudySession).not.toHaveBeenCalled();
-    expect(api.updateStudySession).toHaveBeenCalledWith(99, '42', 4, 3, expect.any(Number));
+    expect(api.saveStudySitting).toHaveBeenCalledTimes(1);
+    expect(api.saveStudySitting).toHaveBeenCalledWith('42', '2026-03-10T09:00:00.000Z', 4, 3, expect.any(Number));
+  });
+
+  it('re-sends the totals after a failed save, even with no new cards', async () => {
+    window.localStorage.setItem('riven-study-session:42', JSON.stringify(resumedSnapshot));
+    api.saveStudySitting.mockRejectedValueOnce(new Error('offline'));
+    const view = renderStudy();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { view.unmount(); await Promise.resolve(); await Promise.resolve(); });
+    expect(api.saveStudySitting).toHaveBeenCalledTimes(2);
+    expect(api.saveStudySitting).toHaveBeenLastCalledWith('42', '2026-03-10T09:00:00.000Z', 3, 2, expect.any(Number));
+  });
+
+  it('saves the current sitting before Start fresh begins a new one', async () => {
+    window.localStorage.setItem('riven-study-session:42', JSON.stringify(resumedSnapshot));
+    renderStudy();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await gradeEasy('Front 1');
+
+    fireEvent.click(screen.getAllByRole('button', { name: /start fresh/i })[0]);
+    await act(async () => { await Promise.resolve(); });
+    expect(api.saveStudySitting).toHaveBeenCalledWith('42', '2026-03-10T09:00:00.000Z', 4, 3, expect.any(Number));
   });
 });

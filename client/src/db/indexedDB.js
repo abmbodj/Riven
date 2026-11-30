@@ -483,37 +483,23 @@ export async function reorderCards(deck_id, cardIds) {
 }
 
 // ============ STUDY SESSIONS ============
-export async function saveStudySession(deck_id, cards_studied, cards_correct, duration_seconds, session_type = 'study') {
+// One row per (deck, sitting start), like the server's saveStudySitting.
+export async function saveStudySitting(deck_id, started_at, cards_studied, cards_correct, duration_seconds) {
     const db = await getDB();
-    const session = {
-        deck_id: Number(deck_id),
-        cards_studied,
-        cards_correct,
-        duration_seconds,
-        session_type,
-        created_at: new Date().toISOString()
-    };
-    const id = await db.add('study_sessions', session);
-
-    // Update deck last_studied
-    const deck = await db.get('decks', Number(deck_id));
-    if (deck) {
-        await db.put('decks', { ...deck, last_studied: new Date().toISOString() });
+    const deckId = Number(deck_id);
+    const existing = (await db.getAllFromIndex('study_sessions', 'deck_id', deckId))
+        .find((row) => row.started_at === started_at);
+    const totals = { cards_studied, cards_correct, duration_seconds };
+    let session;
+    if (existing) {
+        session = { ...existing, ...totals };
+        await db.put('study_sessions', session);
+    } else {
+        const row = { deck_id: deckId, ...totals, session_type: 'study', started_at, created_at: new Date().toISOString() };
+        session = { id: await db.add('study_sessions', row), ...row };
     }
 
-    return { id, ...session };
-}
-
-export async function updateStudySession(id, deck_id, cards_studied, cards_correct, duration_seconds) {
-    const db = await getDB();
-    const existing = await db.get('study_sessions', id);
-    if (!existing || existing.deck_id !== Number(deck_id)) {
-        throw new Error('Study session not found');
-    }
-    const session = { ...existing, cards_studied, cards_correct, duration_seconds };
-    await db.put('study_sessions', session);
-
-    const deck = await db.get('decks', Number(deck_id));
+    const deck = await db.get('decks', deckId);
     if (deck) {
         await db.put('decks', { ...deck, last_studied: new Date().toISOString() });
     }

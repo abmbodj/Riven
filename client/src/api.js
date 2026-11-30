@@ -568,12 +568,9 @@ export const api = {
         : db.reorderCards(deckId, cardIds),
 
     // ============ STUDY SESSIONS ============
-    saveStudySession: (deckId, cardsStudied, cardsCorrect, durationSeconds, sessionType) => isLoggedIn()
-        ? serverApi.saveStudySession(deckId, cardsStudied, cardsCorrect, durationSeconds, sessionType)
-        : db.saveStudySession(deckId, cardsStudied, cardsCorrect, durationSeconds, sessionType),
-    updateStudySession: (sessionId, deckId, cardsStudied, cardsCorrect, durationSeconds) => isLoggedIn()
-        ? serverApi.updateStudySession(sessionId, deckId, cardsStudied, cardsCorrect, durationSeconds)
-        : db.updateStudySession(sessionId, deckId, cardsStudied, cardsCorrect, durationSeconds),
+    saveStudySitting: (deckId, sittingStartedAt, cardsStudied, cardsCorrect, durationSeconds) => isLoggedIn()
+        ? serverApi.saveStudySitting(deckId, sittingStartedAt, cardsStudied, cardsCorrect, durationSeconds)
+        : db.saveStudySitting(deckId, sittingStartedAt, cardsStudied, cardsCorrect, durationSeconds),
     getDeckStats: (deckId) => isLoggedIn()
         ? serverApi.getDeckStats(deckId)
         : db.getDeckStats(deckId),

@@ -15,12 +15,26 @@ import SubjectRenderer from '../components/ui/SubjectRenderer';
 
 const SESSION_STORAGE_PREFIX = 'riven-study-session';
 
-// One study_sessions row per sitting: the first save inserts it, later saves (each tab hide,
-// then unmount) update it with the running totals, so hiding the tab or leaving and resuming
-// does not split a sitting into several rows (referrals count rows). `row` resolves to the
-// saved row, or null when the insert failed (the next save inserts again); its id is kept in
-// the resume snapshot. Restart / Start fresh begin a new sitting.
-const newSitting = (streak = false) => ({ studied: 0, streak, row: null, rowId: null });
+// One study_sessions row per sitting, identified by the deck and the sitting's start time:
+// every save (each tab hide, then unmount) sends the running totals through saveStudySitting,
+// which updates that row, so hiding the tab, a retried save or leaving and resuming never
+// adds rows (referrals and deck stats count rows). The start time rides in the resume
+// snapshot. `studied` is what the last save sent; `saving` keeps saves in order. Restart /
+// Start fresh save the current sitting, then begin a new one.
+// A new sitting's start, strictly after the previous one even on a coarse clock, so the two
+// never share a row.
+const nextSittingStart = (previousStartedAt) => {
+    const previousMs = Date.parse(previousStartedAt);
+    const nowMs = Date.now();
+    return new Date(Number.isFinite(previousMs) && nowMs <= previousMs ? previousMs + 1 : nowMs).toISOString();
+};
+const newSitting = (deckId, startedAt = new Date().toISOString(), streak = false) => ({
+    deckId,
+    startedAt,
+    studied: 0,
+    streak,
+    saving: Promise.resolve(),
+});
 
 function getSessionStorageKey(deckId) {
     return `${SESSION_STORAGE_PREFIX}:${deckId}`;
@@ -62,7 +76,8 @@ export default function StudyMode() {
     const [spacedRepetitionMode, setSpacedRepetitionMode] = useState(false);
     const [cardsCorrect, setCardsCorrect] = useState(0);
     const [cardsStudied, setCardsStudied] = useState(0);
-    const sittingRef = useRef(newSitting());
+    const sittingRef = useRef(newSitting(id));
+    const flushSittingRef = useRef(() => {});
     const activeSegmentStartedAtRef = useRef(null);
     const sessionDataRef = useRef({ cardsStudied: 0, cardsCorrect: 0, activeDurationSeconds: 0 });
     const { incrementStreak } = useStreakContext();
@@ -167,15 +182,11 @@ export default function StudyMode() {
                         nextCardsCorrect = snapshot.cardsCorrect || 0;
                         nextActiveDurationSeconds = Number(snapshot.activeDurationSeconds || 0);
                         hasResumedSession = Boolean(snapshot.cardsStudied || snapshot.currentIndex || snapshot.isShuffled || snapshot.spacedRepetitionMode);
-                        const savedRowId = Number(snapshot.studySessionId);
-                        if (Number.isInteger(savedRowId) && savedRowId > 0) {
-                            // The earlier visit saved this sitting up to here: keep updating that row.
-                            sittingRef.current = {
-                                ...newSitting(),
-                                studied: nextCardsStudied,
-                                row: Promise.resolve({ id: savedRowId }),
-                                rowId: savedRowId,
-                            };
+                        if (typeof snapshot.sittingStartedAt === 'string' && snapshot.sittingStartedAt) {
+                            // Same sitting as the earlier visit: saves update its row. The first
+                            // save re-sends the restored totals (harmless), in case the earlier
+                            // visit's last save never landed.
+                            sittingRef.current = newSitting(id, snapshot.sittingStartedAt);
                         }
                     } catch {
                         window.localStorage.removeItem(getSessionStorageKey(id));
@@ -220,7 +231,7 @@ export default function StudyMode() {
             cardsCorrect,
             activeDurationSeconds: persistedActiveDurationSeconds,
             cardOrder: cards.map((card) => String(card.id)),
-            studySessionId: sittingRef.current.rowId ?? undefined,
+            sittingStartedAt: sittingRef.current.startedAt,
         }));
     }, [
         activeDurationSeconds,
@@ -245,17 +256,7 @@ export default function StudyMode() {
     useEffect(() => { incrementStreakRef.current = incrementStreak; }, [incrementStreak]);
     useEffect(() => {
         const currentId = id;
-        sittingRef.current = newSitting();
-        const rememberRowId = (sitting, rowId) => {
-            sitting.rowId = rowId;
-            try {
-                const key = getSessionStorageKey(currentId);
-                const raw = window.localStorage.getItem(key);
-                if (raw) window.localStorage.setItem(key, JSON.stringify({ ...JSON.parse(raw), studySessionId: rowId }));
-            } catch {
-                // No resume snapshot to update (or storage unavailable): a resumed visit inserts a new row.
-            }
-        };
+        if (sittingRef.current.deckId !== currentId) sittingRef.current = newSitting(currentId);
         const flush = () => {
             const sitting = sittingRef.current;
             const { cardsStudied, cardsCorrect, activeDurationSeconds } = sessionDataRef.current;
@@ -265,23 +266,16 @@ export default function StudyMode() {
                 activeSegmentStartedAtRef.current,
             );
             sitting.studied = cardsStudied;
-            const insert = () => api.saveStudySession(currentId, cardsStudied, cardsCorrect, duration, 'study')
-                .then((row) => {
-                    if (row?.id != null && sittingRef.current === sitting) rememberRowId(sitting, row.id);
-                    return row;
-                })
-                .catch(() => null);
-            sitting.row = sitting.row
-                ? sitting.row.then((row) => (row?.id != null
-                    ? api.updateStudySession(row.id, currentId, cardsStudied, cardsCorrect, duration)
-                        .then(() => row, () => row)
-                    : insert()))
-                : insert();
+            sitting.saving = sitting.saving
+                .then(() => api.saveStudySitting(currentId, sitting.startedAt, cardsStudied, cardsCorrect, duration))
+                // Not saved: the next flush re-sends the totals (the save is idempotent).
+                .catch(() => { sitting.studied = 0; });
             if (!sitting.streak) {
                 sitting.streak = true;
                 incrementStreakRef.current(); // once per session
             }
         };
+        flushSittingRef.current = flush;
         const onHidden = () => { if (document.visibilityState === 'hidden') flush(); };
         document.addEventListener('visibilitychange', onHidden);
         window.addEventListener('pagehide', flush);
@@ -487,7 +481,8 @@ export default function StudyMode() {
     const showSessionComplete = isSessionComplete || (!spacedRepetitionMode && isLastCard && isFlipped);
 
     const handleRestart = () => {
-        sittingRef.current = newSitting(sittingRef.current.streak);
+        flushSittingRef.current();
+        sittingRef.current = newSitting(id, nextSittingStart(sittingRef.current.startedAt), sittingRef.current.streak);
         if (navigationTimeoutRef.current) {
             clearTimeout(navigationTimeoutRef.current);
         }
@@ -507,7 +502,8 @@ export default function StudyMode() {
     };
 
     const handleFreshStart = () => {
-        sittingRef.current = newSitting(sittingRef.current.streak);
+        flushSittingRef.current();
+        sittingRef.current = newSitting(id, nextSittingStart(sittingRef.current.startedAt), sittingRef.current.streak);
         const now = Date.now();
         clearPersistedSession();
         const sortedCards = sortForStudy(cards);

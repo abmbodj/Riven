@@ -340,15 +340,26 @@ describe('authApi decks and study PostgREST', () => {
     });
     const statsCardsSelect = vi.fn().mockReturnValue({ eq: statsCardsEq });
 
+    // No row for this sitting yet: saveStudySitting inserts one.
+    const findMaybeSingle = vi.fn().mockResolvedValue({ data: null, error: null });
+    const findLimit = vi.fn().mockReturnValue({ maybeSingle: findMaybeSingle });
+    const findOrder = vi.fn().mockReturnValue({ limit: findLimit });
+    const findEqStarted = vi.fn().mockReturnValue({ order: findOrder });
+    const findEqDeck = vi.fn().mockReturnValue({ eq: findEqStarted });
+    const findSelect = vi.fn().mockReturnValue({ eq: findEqDeck });
+
     supabase.from
+      .mockReturnValueOnce({ select: findSelect })
       .mockReturnValueOnce({ insert: sessionInsert })
       .mockReturnValueOnce({ update: deckUpdate })
       .mockReturnValueOnce({ select: statsSessionSelect })
       .mockReturnValueOnce({ select: statsCardsSelect });
 
-    const savedSession = await authApi.saveStudySession(7, 12, 9, 480, 'study');
+    const savedSession = await authApi.saveStudySitting(7, '2026-03-13T11:50:00.000Z', 12, 9, 480);
     const stats = await authApi.getDeckStats(7);
 
+    expect(findEqDeck).toHaveBeenCalledWith('deck_id', 7);
+    expect(findEqStarted).toHaveBeenCalledWith('started_at', '2026-03-13T11:50:00.000Z');
     expect(sessionInsert).toHaveBeenCalledWith({
       deck_id: 7,
       cards_studied: 12,
@@ -356,6 +367,7 @@ describe('authApi decks and study PostgREST', () => {
       duration_seconds: 480,
       session_type: 'study',
       xp_earned: 0,
+      started_at: '2026-03-13T11:50:00.000Z',
     });
     expect(deckUpdate).toHaveBeenCalledWith({ last_studied: expect.any(String) });
     expect(deckEq).toHaveBeenCalledWith('id', 7);

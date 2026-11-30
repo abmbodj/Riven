@@ -18,10 +18,11 @@ generation (notes / file / YouTube), or sharing.
 - Grading writes FSRS fields on `cards` (`ts-fsrs`, client side). Leaving study mode
   through the app (unmount) writes `study_sessions` and stamps `decks.last_studied`;
   `hearts` is called while studying. Hiding or closing the tab (`visibilitychange` /
-  `pagehide`) also saves. A sitting is one `study_sessions` row: the first save inserts it
-  and later saves update it with the running totals (`updateStudySession`); its id rides in
-  the resume snapshot, so leaving and resuming keeps updating the same row (referrals and
-  deck stats count rows). Restart / Start fresh begin a new sitting.
+  `pagehide`) also saves. A sitting is one `study_sessions` row keyed by deck and
+  `started_at`: every save sends the running totals through `saveStudySitting`, which
+  updates that row (or inserts it), so repeated or retried saves and leaving then resuming
+  (the start time rides in the resume snapshot) never add rows; referrals and deck stats
+  count rows. Restart / Start fresh save the current sitting, then begin a new one.
 
 ## Drive it
 
