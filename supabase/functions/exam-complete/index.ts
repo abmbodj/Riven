@@ -9,16 +9,24 @@ import { scoreAttempt } from '../_shared/examScoringCore.mjs';
 
 // XP for an exam is recomputed server-side: the attempt's answers are re-scored against the
 // caller's own stored exam (examScoringCore), and the client's score/total are overwritten.
-// An attempt without such an exam earns nothing. Bounded per attempt, and credited at most
-// once through award_xp (xp_ledger source 'exam_attempt'), which adds to xp_total in the same
-// statement, so replays, concurrent calls and a crash mid-way neither double-grant nor lose
-// XP. exam_attempts.xp_awarded is still written, for history and the UI.
+// An attempt without such an exam earns nothing. Bounded per attempt, and credited through
+// award_xp (xp_ledger source 'exam_attempt'), which adds to xp_total in the same statement, so
+// replays, concurrent calls and a crash mid-way neither double-grant nor lose XP.
+// The ledger key is the exam and the UTC day, not the attempt: attempts are client rows, so
+// keying by attempt let a student retake one exam endlessly for XP. The first attempt of an
+// exam each day that earns XP is credited; later ones that day record xp_awarded = 0.
+// exam_attempts.xp_awarded is still written, for history and the UI.
 const MAX_EXAM_XP = 200;
 
 const toNumber = (value: unknown, fallback = 0) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 };
+
+/** One award per exam per UTC day. */
+const examXpSourceId = (examId: unknown, attemptId: string, now: Date) => (
+  examId ? `exam:${String(examId)}:${now.toISOString().slice(0, 10)}` : attemptId
+);
 
 const computeExamXp = (score: number, total: number) => {
   if (total <= 0) return 0;
@@ -94,7 +102,8 @@ serve(async (request) => {
     const { data: award, error: awardError } = await admin.rpc('award_xp', {
       p_user_id: authUser.id,
       p_source_type: 'exam_attempt',
-      p_source_id: attemptId,
+      // A 0-XP attempt (blank, or no exam) keys on itself so it cannot use up the day's award.
+      p_source_id: xpEarned > 0 ? examXpSourceId(attempt.exam_id, attemptId, new Date()) : attemptId,
       p_xp: xpEarned,
     });
     if (awardError) throw awardError;
@@ -103,13 +112,18 @@ serve(async (request) => {
     const xpTotal = toNumber(awardRow?.xp_total, 0);
     const alreadyAwarded = awarded === 0 && xpEarned > 0;
 
-    // History for the UI: the server's score, and the XP this attempt earned (first writer wins).
-    const { error: markError } = await admin
+    // History for the UI: the server's score, and the XP this attempt earned. The call that
+    // credited the ledger is the only one with awarded > 0 and writes unconditionally, so a
+    // concurrent duplicate that lost the award (and writes 0 only while still unset) can never
+    // leave a credited attempt showing 0. (A request killed between award and this write is
+    // replayed as 0 here: the XP is right, only this history field undercounts.)
+    let mark = admin
       .from('exam_attempts')
-      .update({ xp_awarded: xpEarned, score, total })
+      .update({ xp_awarded: awarded, score, total })
       .eq('id', attemptId)
-      .eq('user_id', authUser.id)
-      .is('xp_awarded', null);
+      .eq('user_id', authUser.id);
+    if (awarded === 0) mark = mark.is('xp_awarded', null);
+    const { error: markError } = await mark;
     if (markError) throw markError;
 
     const level = levelFromXp(xpTotal);

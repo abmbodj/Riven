@@ -5,7 +5,7 @@ import { PASSWORD, SUPABASE } from '../lib/config.mjs';
 
 export const meta = {
   feature: 'mock-exams',
-  covers: 'Clients cannot store or rewrite exams; forged exam attempts earn no XP; real attempts are re-scored server-side; concurrent completes grant once; clients cannot reset xp_awarded/score',
+  covers: 'Clients cannot store or rewrite exams; forged exam attempts earn no XP; real attempts are re-scored server-side; one award per exam per day (blank attempts excluded); concurrent completes grant once; clients cannot reset xp_awarded/score',
   doc: 'docs/features/mock-exams.md',
 };
 
@@ -66,9 +66,25 @@ export default async function ({ page, step, expect, signIn, sql }) {
     expect(row).toEqual({ score: 2, total: 4, xp_awarded: 50 });
   });
 
-  await step('concurrent completes of one attempt grant XP once', async () => {
+  const ALL_RIGHT = [{ response: 'Mitochondrion' }, { response: 'true' }, { response: '30' }, { response: ['NADH', 'FADH2', 'CO2'] }];
+  await step('retaking the same exam the same day earns nothing more', async () => {
     const before = await xpTotal();
-    const id = await insertAttempt({ exam_id: examId, score: 0, total: 0, answers: [{ response: 'Mitochondrion' }, { response: 'true' }, { response: '30' }, { response: ['NADH', 'FADH2', 'CO2'] }] });
+    const id = await insertAttempt({ exam_id: examId, score: 0, total: 0, answers: ALL_RIGHT });
+    const res = await complete(id);
+    expect(res.xpEarned).toBe(0);
+    expect(await xpTotal()).toBe(before);
+    const [row] = await sql('select score, total, xp_awarded from public.exam_attempts where id = $1', [id]);
+    expect(row).toEqual({ score: 4, total: 4, xp_awarded: 0 });
+  });
+
+  let secondExamId;
+  await step('a blank attempt does not use up the day; concurrent completes of one attempt grant XP once', async () => {
+    const [{ id: userId }] = await sql("select id from public.users where email = 'student@riven.test'");
+    [{ id: secondExamId }] = await sql("insert into public.mock_exams (user_id, title, questions) values ($1, 'XP integrity 2', $2::jsonb) returning id", [userId, JSON.stringify(QUESTIONS)]);
+    const blank = await complete(await insertAttempt({ exam_id: secondExamId, score: 0, total: 0, answers: [] }));
+    expect(blank.xpEarned).toBe(0);
+    const before = await xpTotal();
+    const id = await insertAttempt({ exam_id: secondExamId, score: 0, total: 0, answers: ALL_RIGHT });
     const results = await Promise.all([complete(id), complete(id), complete(id)]);
     const granted = results.filter((r) => r.xpEarned > 0);
     expect(granted.length).toBe(1);
@@ -77,7 +93,7 @@ export default async function ({ page, step, expect, signIn, sql }) {
   });
 
   await step('resetting xp_awarded or score through PostgREST is refused', async () => {
-    const [{ id }] = await sql('select id from public.exam_attempts where exam_id = $1 and xp_awarded = 120', [examId]);
+    const [{ id }] = await sql('select id from public.exam_attempts where exam_id = $1 and xp_awarded = 120', [secondExamId]);
     const before = await xpTotal();
     for (const patch of [{ xp_awarded: null }, { score: 0 }, { total: 1 }]) {
       const res = await fetch(`${SUPABASE.url}/rest/v1/exam_attempts?id=eq.${id}`, { method: 'PATCH', headers, body: JSON.stringify(patch) });
