@@ -245,6 +245,36 @@ describe('Stripe webhook core processor', () => {
         expect(persistence.downgradeUserByCustomerId).not.toHaveBeenCalled();
     });
 
+    it('grants nothing and throws (so Stripe retries) when the checkout session cannot be verified', async () => {
+        stripe.checkout.sessions.retrieve.mockRejectedValue(new Error('stripe unavailable'));
+
+        await expect(processStripeWebhookEvent({
+            event: {
+                type: 'checkout.session.completed',
+                data: { object: { id: 'cs_unverified', client_reference_id: '42', customer: 'cus_1', subscription: 'sub_1', metadata: { tier: 'supporter' } } },
+            },
+            stripe,
+            persistence,
+            logger,
+        })).rejects.toThrow('stripe unavailable');
+        expect(persistence.updateUserFromCheckout).not.toHaveBeenCalled();
+    });
+
+    it('throws (so Stripe retries) instead of acknowledging a deletion it could not check', async () => {
+        persistence.getUserBillingStateByCustomerId.mockResolvedValue({
+            id: 12, role: 'user', simulate_free_tier: false, subscription_tier: 'supporter',
+        });
+        stripe.subscriptions.list.mockRejectedValue(new Error('list failed'));
+
+        await expect(processStripeWebhookEvent({
+            event: { type: 'customer.subscription.deleted', data: { object: { customer: 'cus_multi' } } },
+            stripe,
+            persistence,
+            logger,
+        })).rejects.toThrow('list failed');
+        expect(persistence.downgradeUserByCustomerId).not.toHaveBeenCalled();
+    });
+
     it('skips subscription deletion downgrades for lifetime users', async () => {
         persistence.getUserBillingStateByCustomerId.mockResolvedValue({
             id: 12,

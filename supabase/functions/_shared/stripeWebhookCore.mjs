@@ -122,8 +122,10 @@ export const processStripeWebhookEvent = async ({
         tier = verifiedSession.mode === 'subscription' ? 'supporter' : 'lifetime';
         verifiedSubscriptionId = resolveEntityId(verifiedSession.subscription) || verifiedSubscriptionId;
       } catch (fetchError) {
-        logger.error(`[Stripe Webhook] Failed to re-fetch session ${session.id}:`, fetchError?.message || fetchError);
-        tier = session.metadata?.tier || 'supporter';
+        // Never grant access without a verified 'paid' session (a delayed payment method can
+        // still be unpaid here). Throwing releases the claim, so Stripe retries this event.
+        logger.error(`[Stripe Webhook] Failed to re-fetch session ${session.id}; will retry:`, fetchError?.message || fetchError);
+        throw fetchError;
       }
 
       logger.info(`[Stripe Webhook] Fulfillment starting for user ${userId} -> ${tier}`);
@@ -232,8 +234,9 @@ export const processStripeWebhookEvent = async ({
           return { outcome: 'subscription-delete-skipped-still-subscribed' };
         }
       } catch (listError) {
-        logger.error('[Stripe Webhook] Failed to list subscriptions before downgrade:', listError?.message || listError);
-        return { outcome: 'subscription-delete-list-error' };
+        // Acknowledging here would drop the cancellation for good; throw so Stripe retries.
+        logger.error('[Stripe Webhook] Failed to list subscriptions before downgrade; will retry:', listError?.message || listError);
+        throw listError;
       }
 
       // Store the (past) period end so the live gate and reconcile have consistent state.
