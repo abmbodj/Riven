@@ -290,6 +290,7 @@ export const normalizeRichTextDoc = (value) => {
 
 const isSharedResourceKind = (kind) => SHARED_RESOURCE_KINDS.has(kind);
 
+/** @param {unknown} messageType */
 export const isSharedMessageType = (messageType) => isSharedResourceKind(messageType);
 
 export const extractTextFromDoc = (doc) => {
@@ -325,6 +326,10 @@ export const buildSharedPreviewText = (doc, maxLength = 140) => {
     return `${collapsed.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
 };
 
+/**
+ * @param {any} rawPayload  a parsed deck_data object (anything else yields null)
+ * @param {unknown} [fallbackKind]
+ */
 export const normalizeSharedPayload = (rawPayload, fallbackKind = null) => {
     if (!rawPayload || typeof rawPayload !== 'object') return null;
 
@@ -358,6 +363,9 @@ export const normalizeSharedPayload = (rawPayload, fallbackKind = null) => {
     };
 };
 
+/**
+ * @param {{ kind?: unknown, sourceId?: unknown, title?: unknown, previewText?: unknown, cardCount?: unknown, acceptedId?: unknown, [key: string]: unknown }} payload
+ */
 export const serializeSharedPayload = ({
     kind,
     sourceId,
