@@ -36,12 +36,11 @@ stateDiagram-v2
         SUSPICIOUS (S-1): isTransitioning is only set after the
         awaits, so a double tap / key repeat reviews the card twice.
     end note
-    Studying --> Saved: unmount [cardsStudied > 0] / saveStudySession, incrementStreak
-    Studying --> Saved: effect re-run [incrementStreak identity changed]
+    Studying --> Saved: unmount / tab hidden / pagehide [new cards] / saveStudySitting, incrementStreak
+    Studying --> Saved: Restart / Start fresh [new cards] / saveStudySitting, then a new sitting
     note right of Saved
-        SUSPICIOUS (S-2): save happens only in an effect cleanup;
-        a tab close loses it, an identity change of incrementStreak
-        saves mid-session and again on unmount.
+        S-2 fixed (2026-11): saves also run on visibilitychange/pagehide and are
+        idempotent per (deck, started_at), so one sitting is one study_sessions row.
     end note
 ```
 
