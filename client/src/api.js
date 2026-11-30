@@ -311,6 +311,9 @@ export const api = {
     updateRecordingSession: (sessionId, updates) => isLoggedIn()
         ? serverApi.updateRecordingSession(sessionId, updates)
         : Promise.reject(new Error('Must be logged in to update recordings')),
+    updateLiveRecordingSession: (sessionId, updates) => isLoggedIn()
+        ? serverApi.updateLiveRecordingSession(sessionId, updates)
+        : Promise.reject(new Error('Must be logged in to update recordings')),
     uploadRecordingChunk: (sessionId, descriptor, blob) => isLoggedIn()
         ? serverApi.uploadRecordingChunk(sessionId, descriptor, blob)
         : Promise.reject(new Error('Must be logged in to upload recordings')),
@@ -565,9 +568,9 @@ export const api = {
         : db.reorderCards(deckId, cardIds),
 
     // ============ STUDY SESSIONS ============
-    saveStudySession: (deckId, cardsStudied, cardsCorrect, durationSeconds, sessionType) => isLoggedIn()
-        ? serverApi.saveStudySession(deckId, cardsStudied, cardsCorrect, durationSeconds, sessionType)
-        : db.saveStudySession(deckId, cardsStudied, cardsCorrect, durationSeconds, sessionType),
+    saveStudySitting: (deckId, sittingStartedAt, cardsStudied, cardsCorrect, durationSeconds) => isLoggedIn()
+        ? serverApi.saveStudySitting(deckId, sittingStartedAt, cardsStudied, cardsCorrect, durationSeconds)
+        : db.saveStudySitting(deckId, sittingStartedAt, cardsStudied, cardsCorrect, durationSeconds),
     getDeckStats: (deckId) => isLoggedIn()
         ? serverApi.getDeckStats(deckId)
         : db.getDeckStats(deckId),

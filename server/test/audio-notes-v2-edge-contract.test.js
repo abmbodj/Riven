@@ -18,7 +18,8 @@ describe('audio notes v2 edge contract', () => {
     expect(source).toContain("input.preferredFormat !== 'auto'");
     expect(source).toContain('groundingContext');
     expect(source).toContain('Merge only the grounded section drafts');
-    expect(source).toContain('transcribeDeepgramRecording');
+    // Durable transcription runs through Deepgram's callback mode (the batch helper import was dead).
+    expect(source).toContain('submitDeepgramRecordingForCallback(');
     expect(source).toContain("Deno.env.get('DEEPGRAM_API_KEY')");
   });
 
@@ -46,7 +47,9 @@ describe('audio notes v2 edge contract', () => {
 
     expect(runner).toContain('buildAiJobRetrySchedule');
     expect(runner).toContain("status: 'queued'");
-    expect(dispatcher).toContain(".eq('kind', 'note_enhancement')");
+    // The cron delegates every decision (lecture reclaim, retry dispatch, 24 h expiry) to
+    // aiJobMaintenanceCore, unit-tested in ai-job-maintenance-core.test.js.
+    expect(dispatcher).toContain('planAiJobMaintenance');
     expect(migration).toContain('retry_until');
     expect(migration).toContain('audio-note-ai-retry-minute');
   });

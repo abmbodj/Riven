@@ -4,7 +4,7 @@ import { ensureInternalJobAuth } from '../_shared/aiJobs.ts';
 import { getCorsHeaders, jsonResponse, normalizeRequestError } from '../_shared/http.ts';
 import { reportEdgeException } from '../_shared/sentry.ts';
 import { getSupabaseAdmin } from '../_shared/supabaseAdmin.ts';
-import { shouldReclaimAudioJob } from '../_shared/audioJobRecoveryCore.mjs';
+import { LOST_DISPATCH_MS, planAiJobMaintenance } from '../_shared/aiJobMaintenanceCore.mjs';
 
 const runJob = async (jobId: string) => {
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
@@ -37,77 +37,58 @@ serve(async (request) => {
   try {
     ensureInternalJobAuth(request);
     const admin = getSupabaseAdmin();
-    const now = new Date().toISOString();
-    const renewedRetryUntil = new Date(Date.now() + (24 * 60 * 60 * 1000)).toISOString();
-    const staleCandidate = new Date(Date.now() - (5 * 60 * 1000)).toISOString();
-    const { data: staleCandidates, error: staleError } = await admin
-      .from('ai_jobs')
-      .select('id, status, phase, updated_at, result_payload')
-      .eq('kind', 'note_enhancement')
-      .in('status', ['running', 'streaming', 'saving'])
-      .lt('updated_at', staleCandidate)
-      .order('updated_at', { ascending: true })
-      .limit(50);
-    if (staleError) throw staleError;
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const COLUMNS = 'id, kind, status, phase, created_at, updated_at, next_attempt_at, retry_until, attempt_count, result_payload, error_payload';
 
+    // Every job kind (findings #5): rows nobody has touched for a while, plus queued retries
+    // that are due. planAiJobMaintenance decides what each one needs.
+    const [{ data: idle, error: idleError }, { data: due, error: dueError }] = await Promise.all([
+      admin.from('ai_jobs').select(COLUMNS)
+        .in('status', ['queued', 'running', 'streaming', 'saving'])
+        .lt('updated_at', new Date(nowDate.getTime() - LOST_DISPATCH_MS).toISOString())
+        // A queued retry scheduled for later needs nothing until it is due or its window
+        // closes; left in, a backlog of them would fill the batch and starve stuck jobs.
+        .or(`status.neq.queued,next_attempt_at.is.null,next_attempt_at.lte.${now},retry_until.lte.${now}`)
+        .order('updated_at', { ascending: true })
+        .limit(100),
+      admin.from('ai_jobs').select(COLUMNS)
+        .eq('status', 'queued')
+        .not('next_attempt_at', 'is', null)
+        .lte('next_attempt_at', now)
+        .order('next_attempt_at', { ascending: true })
+        .limit(50),
+    ]);
+    if (idleError) throw idleError;
+    if (dueError) throw dueError;
+
+    const candidates = new Map<string, Record<string, any>>();
+    for (const row of [...(idle || []), ...(due || [])]) candidates.set(row.id, row);
+
+    const dispatchable: string[] = [];
     const reclaimedIds: string[] = [];
-    for (const candidate of staleCandidates || []) {
-      const decision = shouldReclaimAudioJob(candidate, new Date(now));
-      if (!decision.reclaim) continue;
-      const resultPayload = candidate.result_payload && typeof candidate.result_payload === 'object'
-        ? candidate.result_payload
-        : {};
-      const recovery = resultPayload.recovery && typeof resultPayload.recovery === 'object'
-        ? resultPayload.recovery
-        : {};
-      const { data: reclaimed, error: reclaimError } = await admin.from('ai_jobs').update({
-        status: 'queued',
-        phase: 'accepted',
-        progress_message: 'Saved lecture recovery resumed automatically',
-        next_attempt_at: now,
-        retry_until: renewedRetryUntil,
-        attempt_count: 0,
-        result_payload: {
-          ...resultPayload,
-          recovery: {
-            ...recovery,
-            stage: recovery.stage === 'awaiting_callback' ? 'verifying' : recovery.stage || 'verifying',
-            reclaim_reason: decision.reason,
-            heartbeat_at: now,
-          },
-        },
-        error_payload: {},
-      }).eq('id', candidate.id).eq('status', candidate.status).select('id').maybeSingle();
-      if (reclaimError) throw reclaimError;
-      if (reclaimed?.id) reclaimedIds.push(reclaimed.id);
+    let failedCount = 0;
+    for (const job of candidates.values()) {
+      const plan = planAiJobMaintenance(job, nowDate);
+      if (!plan) continue;
+      if (plan.update) {
+        // Compare-and-set on the row we planned from, so a worker or callback that moved it
+        // meanwhile wins and this run leaves it alone.
+        const { data: applied, error: applyError } = await admin.from('ai_jobs')
+          .update(plan.update)
+          .eq('id', job.id)
+          .eq('status', job.status)
+          .eq('updated_at', job.updated_at)
+          .select('id')
+          .maybeSingle();
+        if (applyError) throw applyError;
+        if (!applied?.id) continue;
+      }
+      if (plan.action === 'fail') failedCount++;
+      else if (plan.action === 'reclaim') { reclaimedIds.push(job.id); dispatchable.push(job.id); }
+      else dispatchable.push(job.id);
     }
-    const { error: expiryError } = await admin
-      .from('ai_jobs')
-      .update({
-        status: 'failed',
-        phase: 'error',
-        progress_message: 'Provider remained unavailable for 24 hours',
-        completed_at: now,
-      })
-      .in('kind', ['note_enhancement', 'source_ingest'])
-      .eq('status', 'queued')
-      .not('next_attempt_at', 'is', null)
-      .lte('retry_until', now);
-    if (expiryError) throw expiryError;
-
-    const { data: jobs, error } = await admin
-      .from('ai_jobs')
-      .select('id')
-      .in('kind', ['note_enhancement', 'source_ingest'])
-      .eq('status', 'queued')
-      .not('next_attempt_at', 'is', null)
-      .lte('next_attempt_at', now)
-      .gt('retry_until', now)
-      .order('next_attempt_at', { ascending: true })
-      .limit(20);
-    if (error) throw error;
-
-    const dispatchIds = [...new Set([...(jobs || []).map((job: { id: string }) => job.id), ...reclaimedIds])];
+    const dispatchIds = [...new Set(dispatchable)];
     const settled = await Promise.allSettled(dispatchIds.map((jobId) => runJob(jobId)));
     const dispatched = settled.filter((result) => result.status === 'fulfilled').length;
     const failedDispatches = settled.length - dispatched;
@@ -119,7 +100,7 @@ serve(async (request) => {
       });
     }
 
-    return jsonResponse({ ok: true, queued: settled.length, reclaimed: reclaimedIds.length, dispatched, failedDispatches }, {}, request);
+    return jsonResponse({ ok: true, queued: settled.length, reclaimed: reclaimedIds.length, failed: failedCount, dispatched, failedDispatches }, {}, request);
   } catch (error) {
     const requestError = normalizeRequestError(error);
     if ((requestError.status || 500) >= 500) {

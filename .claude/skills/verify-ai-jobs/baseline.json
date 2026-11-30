@@ -1,0 +1,4 @@
+{
+  "knownViolations": [],
+  "note": "Violations of the ai_jobs lifecycle model at the sync commit in SKILL.md. Remove an entry only after the fix is merged and the checker lists it under baseline.fixed."
+}

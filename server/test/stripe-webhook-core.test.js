@@ -245,6 +245,36 @@ describe('Stripe webhook core processor', () => {
         expect(persistence.downgradeUserByCustomerId).not.toHaveBeenCalled();
     });
 
+    it('grants nothing and throws (so Stripe retries) when the checkout session cannot be verified', async () => {
+        stripe.checkout.sessions.retrieve.mockRejectedValue(new Error('stripe unavailable'));
+
+        await expect(processStripeWebhookEvent({
+            event: {
+                type: 'checkout.session.completed',
+                data: { object: { id: 'cs_unverified', client_reference_id: '42', customer: 'cus_1', subscription: 'sub_1', metadata: { tier: 'supporter' } } },
+            },
+            stripe,
+            persistence,
+            logger,
+        })).rejects.toThrow('stripe unavailable');
+        expect(persistence.updateUserFromCheckout).not.toHaveBeenCalled();
+    });
+
+    it('throws (so Stripe retries) instead of acknowledging a deletion it could not check', async () => {
+        persistence.getUserBillingStateByCustomerId.mockResolvedValue({
+            id: 12, role: 'user', simulate_free_tier: false, subscription_tier: 'supporter',
+        });
+        stripe.subscriptions.list.mockRejectedValue(new Error('list failed'));
+
+        await expect(processStripeWebhookEvent({
+            event: { type: 'customer.subscription.deleted', data: { object: { customer: 'cus_multi' } } },
+            stripe,
+            persistence,
+            logger,
+        })).rejects.toThrow('list failed');
+        expect(persistence.downgradeUserByCustomerId).not.toHaveBeenCalled();
+    });
+
     it('skips subscription deletion downgrades for lifetime users', async () => {
         persistence.getUserBillingStateByCustomerId.mockResolvedValue({
             id: 12,
@@ -414,5 +444,37 @@ describe('Stripe webhook core processor', () => {
         expect(result).toEqual({ outcome: 'subscription-update-scheduled-cancel' });
         expect(persistence.downgradeUserByCustomerId).not.toHaveBeenCalled();
         expect(persistence.createUserNotification).not.toHaveBeenCalled();
+    });
+
+    it('never replaces a lifetime tier with a late subscription checkout', async () => {
+        stripe.checkout.sessions.retrieve.mockResolvedValue({ payment_status: 'paid', mode: 'subscription', subscription: 'sub_late' });
+        stripe.subscriptions.retrieve.mockResolvedValue({ current_period_end: Math.floor(Date.now() / 1000) + 3600 });
+        persistence.updateUserFromCheckout.mockResolvedValue('kept-lifetime');
+
+        const result = await processStripeWebhookEvent({
+            event: { type: 'checkout.session.completed', data: { object: { id: 'cs_late', client_reference_id: '42', customer: 'cus_1', subscription: 'sub_late' } } },
+            stripe,
+            persistence,
+            logger,
+        });
+
+        expect(persistence.updateUserFromCheckout).toHaveBeenCalledWith(expect.objectContaining({ userId: 42, tier: 'supporter', preserveLifetime: true }));
+        expect(result).toEqual({ outcome: 'checkout-kept-lifetime', tier: 'lifetime' });
+        expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+    });
+
+    it('does not ask to preserve lifetime for a lifetime checkout', async () => {
+        stripe.checkout.sessions.retrieve.mockResolvedValue({ payment_status: 'paid', mode: 'payment', subscription: null });
+        persistence.updateUserFromCheckout.mockResolvedValue(true);
+        stripe.subscriptions.list.mockResolvedValue({ data: [] });
+
+        await processStripeWebhookEvent({
+            event: { type: 'checkout.session.completed', data: { object: { id: 'cs_life', client_reference_id: '42', customer: 'cus_1' } } },
+            stripe,
+            persistence,
+            logger,
+        });
+
+        expect(persistence.updateUserFromCheckout).toHaveBeenCalledWith(expect.objectContaining({ tier: 'lifetime', preserveLifetime: false }));
     });
 });

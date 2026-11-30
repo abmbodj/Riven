@@ -26,6 +26,8 @@ export default function ExamView() {
     const [levelUp, setLevelUp] = useState(null);
     const [runKey, setRunKey] = useState(0);
     const attemptSaveStartedRef = useRef(false);
+    // One id per finished exam, reused by every retry of its save (idempotent insert).
+    const attemptIdRef = useRef(null);
 
     useEffect(() => {
         const load = async () => {
@@ -59,6 +61,7 @@ export default function ExamView() {
     const saveAttempt = useCallback(async (res) => {
         if (attemptSaveStartedRef.current) return;
         attemptSaveStartedRef.current = true;
+        if (!attemptIdRef.current) attemptIdRef.current = crypto.randomUUID();
         try {
             const topicBreakdown = buildTopicBreakdown(res.answers);
             const attempt = await api.createExamAttempt(exam.id, res.score, exam.questions.length, res.answers, {
@@ -67,6 +70,7 @@ export default function ExamView() {
                 examTitle: exam.title,
                 classId: exam.class_id,
                 examMode: exam.exam_mode,
+                attemptId: attemptIdRef.current,
             });
 
             if (exam.class_id && Object.keys(topicBreakdown).length > 0) {
@@ -74,10 +78,18 @@ export default function ExamView() {
             }
 
             if (attempt?.id) {
-                try {
-                    const xpResult = await api.completeExamAttempt(attempt.id);
-                    if (xpResult?.stats?.leveledUp) setLevelUp(xpResult.stats);
-                } catch { /* non-critical: XP is best-effort, recomputed server-side */ }
+                // exam-complete credits through the XP ledger, so repeating it is free; retry a
+                // few times instead of silently dropping the award on one failed request.
+                for (const delayMs of [0, 1500, 5000]) {
+                    if (delayMs) await new Promise((resolve) => { setTimeout(resolve, delayMs); });
+                    try {
+                        const xpResult = await api.completeExamAttempt(attempt.id);
+                        if (xpResult?.stats?.leveledUp) setLevelUp(xpResult.stats);
+                        break;
+                    } catch (xpError) {
+                        if (xpError?.status && xpError.status < 500 && xpError.status !== 429) break;
+                    }
+                }
             }
 
             setAttemptSaved(true);
@@ -96,6 +108,7 @@ export default function ExamView() {
         setResults(null);
         setAttemptSaved(false);
         attemptSaveStartedRef.current = false;
+        attemptIdRef.current = null; // a retake is a new attempt
         setRunKey((k) => k + 1);
     };
 

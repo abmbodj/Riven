@@ -15,18 +15,37 @@ export const RECORDING_SESSION_STATES = Object.freeze({
   FAILED: 'failed',
 });
 
+// The single declaration of recording-session transitions. The database enforces the same
+// set (trigger guard_recording_session_state, migration 20261130120000; a unit test keeps
+// them in sync): a write that is not listed keeps the previous state.
 const TRANSITIONS = {
   idle: { PREFLIGHT: 'preflight' },
-  preflight: { START: 'recording', FAIL: 'failed' },
+  // STOP: the student stops before the first chunk (the 'recording' write may not have landed).
+  preflight: { START: 'recording', STOP: 'stopped', FAIL: 'failed' },
   recording: { PAUSE: 'paused', NETWORK_LOST: 'reconnecting', STOP: 'stopped', FAIL: 'failed' },
   paused: { RESUME: 'recording', NETWORK_LOST: 'reconnecting', STOP: 'stopped', FAIL: 'failed' },
   reconnecting: { NETWORK_RESTORED: '$resume', STOP: 'stopped', FAIL: 'failed' },
-  stopped: { TRANSCRIPT_READY: 'transcript_ready', FAIL: 'failed' },
-  transcript_ready: { ENHANCE: 'enhancing', FAIL: 'failed' },
+  // COMPLETE: apply_audio_note_enhancement_v2 saves the enhanced note in one step; nothing
+  // writes 'enhancing' (the ai_jobs row tracks progress).
+  stopped: { TRANSCRIPT_READY: 'transcript_ready', COMPLETE: 'complete', FAIL: 'failed' },
+  transcript_ready: { ENHANCE: 'enhancing', COMPLETE: 'complete', FAIL: 'failed' },
   enhancing: { COMPLETE: 'complete', CANCEL: 'transcript_ready', FAIL: 'failed' },
   complete: { ENHANCE: 'enhancing' },
   failed: { RETRY: '$resume' },
 };
+
+const RESUMABLE_STATES = ['preflight', 'recording', 'paused', 'reconnecting', 'stopped', 'transcript_ready', 'enhancing'];
+
+/** States a row may move to from `from` (same-state writes are always allowed). */
+export function allowedNextRecordingStates(from) {
+  const next = new Set();
+  for (const token of Object.values(TRANSITIONS[from] || {})) {
+    if (token !== '$resume') next.add(token);
+    else if (from === 'reconnecting') { next.add('recording'); next.add('paused'); }
+    else RESUMABLE_STATES.forEach((state) => next.add(state)); // failed -> RETRY -> previous state
+  }
+  return [...next].sort();
+}
 
 export function applyRecordingEvent(session, event) {
   const currentState = session?.state || RECORDING_SESSION_STATES.IDLE;

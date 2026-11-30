@@ -8,6 +8,7 @@ import { checkRateLimit } from '../_shared/rateLimit.ts';
 import { reportEdgeException } from '../_shared/sentry.ts';
 import { getSupabaseAdmin } from '../_shared/supabaseAdmin.ts';
 import { shouldReclaimAudioJob } from '../_shared/audioJobRecoveryCore.mjs';
+import { buildAudioReclaimUpdate } from '../_shared/aiJobMaintenanceCore.mjs';
 
 // Bump deployment artifact so hosted config/runtime definitely rotates.
 const getFunctionBaseUrl = () => {
@@ -104,27 +105,11 @@ serve(async (request) => {
       if (existingJob) {
         const reclaim = shouldReclaimAudioJob(existingJob);
         if (reclaim.reclaim) {
-          const now = new Date().toISOString();
-          const renewedRetryUntil = new Date(Date.now() + (24 * 60 * 60 * 1000)).toISOString();
-          const resultPayload = existingJob.result_payload && typeof existingJob.result_payload === 'object'
-            ? existingJob.result_payload
-            : {};
-          const recovery = resultPayload.recovery && typeof resultPayload.recovery === 'object'
-            ? resultPayload.recovery
-            : {};
-          const { data: reclaimedJob } = await admin.from('ai_jobs').update({
-            status: 'queued',
-            phase: 'accepted',
-            progress_message: 'Saved lecture recovery resumed',
-            next_attempt_at: now,
-            retry_until: renewedRetryUntil,
-            attempt_count: 0,
-            result_payload: {
-              ...resultPayload,
-              recovery: { ...recovery, stage: 'verifying', reclaim_reason: reclaim.reason, heartbeat_at: now },
-            },
-            error_payload: {},
-          }).eq('id', existingJob.id).eq('status', existingJob.status).select('*').maybeSingle();
+          // Same rule as the cron (aiJobMaintenanceCore): keep the original retry window and
+          // attempt count, count the reclaim, keep a transcript the callback already stored.
+          const { data: reclaimedJob } = await admin.from('ai_jobs').update(
+            buildAudioReclaimUpdate(existingJob, reclaim.reason, new Date(), 'Saved lecture recovery resumed'),
+          ).eq('id', existingJob.id).eq('status', existingJob.status).select('*').maybeSingle();
           if (reclaimedJob) {
             triggerRunAiJob(reclaimedJob.id);
             return jsonResponse({
@@ -136,6 +121,8 @@ serve(async (request) => {
             }, { status: 202 }, request);
           }
         }
+        // A queued job may have lost its dispatch; run-ai-job's claim makes a repeat harmless.
+        if (existingJob.status === 'queued') triggerRunAiJob(existingJob.id);
         return jsonResponse({
           jobId: existingJob.id,
           status: existingJob.status,

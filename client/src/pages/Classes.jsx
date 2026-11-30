@@ -640,11 +640,11 @@ export default function Classes() {
                                 <h3 className="text-2xl font-serif italic font-bold text-claude-text">{editingClass ? 'Edit Class' : 'New Class'}</h3>
                                 <div className="flex items-center gap-2">
                                     {editingClass && (
-                                        <button type="button" onClick={() => confirmDelete(editingClass)} className="p-2 text-red-400 hover:text-red-300 transition-colors">
+                                        <button type="button" aria-label="Delete class" onClick={() => confirmDelete(editingClass)} className="p-2 text-red-400 hover:text-red-300 transition-colors">
                                             <Trash2 className="w-5 h-5" />
                                         </button>
                                     )}
-                                    <button type="button" onClick={handleCloseModal} className="p-2 text-claude-secondary hover:text-claude-text transition-colors">
+                                    <button type="button" aria-label="Close" onClick={handleCloseModal} className="p-2 text-claude-secondary hover:text-claude-text transition-colors">
                                         <X className="w-6 h-6" />
                                     </button>
                                 </div>
@@ -768,7 +768,7 @@ export default function Classes() {
                                                                     </div>
                                                                     <span className="font-mono text-xs text-claude-text truncate">{aiFilePreview}</span>
                                                                 </div>
-                                                                <button type="button" onClick={removeFile} className="p-2 text-red-400 hover:text-red-300 transition-colors">
+                                                                <button type="button" aria-label="Remove syllabus file" onClick={removeFile} className="p-2 text-red-400 hover:text-red-300 transition-colors">
                                                                     <X className="w-4 h-4" />
                                                                 </button>
                                                             </div>
@@ -779,7 +779,7 @@ export default function Classes() {
                                                                         <Upload className="w-4 h-4" />
                                                                         <span className="font-mono text-xs uppercase tracking-widest font-bold">Upload Syllabus</span>
                                                                     </div>
-                                                                    <input type="file" className="hidden" accept="image/*,application/pdf,line/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={handleFileChange} />
+                                                                    <input type="file" className="hidden" accept="image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={handleFileChange} />
                                                                 </label>
                                                             </div>
                                                         )}
@@ -960,7 +960,7 @@ export default function Classes() {
                                                                         />
                                                                     </div>
                                                                     {formData.times.length > 1 && (
-                                                                        <button type="button" onClick={() => {
+                                                                        <button type="button" aria-label="Remove meeting time" onClick={() => {
                                                                             const newTimes = formData.times.filter((_, i) => i !== idx);
                                                                             setFormData({ ...formData, times: newTimes });
                                                                         }} className="w-full sm:w-auto p-2 sm:p-2.5 text-red-400 hover:bg-red-400/10 rounded-lg shrink-0 flex justify-center items-center transition-colors sm:self-end">
@@ -984,7 +984,7 @@ export default function Classes() {
                                                 <label className="block text-[10px] font-mono font-bold uppercase tracking-widest text-claude-secondary mb-3">Color Label</label>
                                                 <div className="flex gap-2 overflow-x-auto pb-2 hide-scrollbar">
                                                     {CLASS_COLORS.map(color => (
-                                                        <button key={color} type="button" onClick={() => setFormData({ ...formData, color })} className={`w-10 h-10 rounded-xl flex-shrink-0 transition-[transform,opacity,color,background-color,border-color,box-shadow] tap-action ${formData.color === color ? 'ring-2 ring-white ring-offset-4 ring-offset-claude-bg scale-110 shadow-md' : 'opacity-40 hover:opacity-80'}`} style={{ backgroundColor: color }} />
+                                                        <button key={color} type="button" aria-label={`Colour ${color}`} aria-pressed={formData.color === color} onClick={() => setFormData({ ...formData, color })} className={`w-10 h-10 rounded-xl flex-shrink-0 transition-[transform,opacity,color,background-color,border-color,box-shadow] tap-action ${formData.color === color ? 'ring-2 ring-white ring-offset-4 ring-offset-claude-bg scale-110 shadow-md' : 'opacity-40 hover:opacity-80'}`} style={{ backgroundColor: color }} />
                                                     ))}
                                                 </div>
                                             </div>

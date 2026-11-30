@@ -16,6 +16,8 @@ import {
 } from '../utils/recordingSessionV2.js';
 import { ThemeContext } from './themeContext';
 
+const REMOTE_UPDATE_DRAIN_TIMEOUT_MS = 5000;
+
 const MIME_TYPE = 'audio/webm;codecs=opus';
 const FALLBACK_MIME = 'audio/webm';
 const ACTIVE_SESSION_STORAGE_KEY = 'riven-active-recording-session';
@@ -106,6 +108,24 @@ export function RecordingSessionProvider({ children, services = null }) {
     const durationRef = useRef(0);
     const localSessionIdRef = useRef(null);
     const serverSessionPromiseRef = useRef(null);
+    // Remote session updates go out one at a time, in the order the student acted, so a slow
+    // 'paused' can never land after a later 'recording' or 'stopped' (findings #8). The DB
+    // trigger guard_recording_session_state is the backstop for older builds.
+    // Each request is also conditional on the session still being live (an update that lands
+    // after stop changes nothing), and finalize retires the chain (see finalizeRemoteSession).
+    const remoteUpdateChainRef = useRef(Promise.resolve());
+    const remoteUpdateEpochRef = useRef(0);
+    const queueRemoteSessionUpdate = useCallback((updates) => {
+        const epoch = remoteUpdateEpochRef.current;
+        const next = remoteUpdateChainRef.current
+            .then(() => serverSessionPromiseRef.current)
+            .then((remote) => (remote?.id && epoch === remoteUpdateEpochRef.current
+                ? serviceRef.current.apiClient.updateLiveRecordingSession(remote.id, updates)
+                : null))
+            .catch(() => {});
+        remoteUpdateChainRef.current = next;
+        return next;
+    }, []);
     const chunkSequenceRef = useRef(0);
     const uploadedChunkCountRef = useRef(0);
     const handledChunkSequencesRef = useRef(new Set());
@@ -297,9 +317,7 @@ export function RecordingSessionProvider({ children, services = null }) {
                     state: 'paused',
                     requiresContinuation: true,
                 }));
-                void serverSessionPromiseRef.current?.then((remote) => (
-                    remote?.id ? serviceRef.current.apiClient.updateRecordingSession(remote.id, { state: 'paused' }) : null
-                )).catch(() => {});
+                void queueRemoteSessionUpdate({ state: 'paused' });
                 return;
             }
             updateDuration(elapsedSeconds, startedAt);
@@ -307,7 +325,7 @@ export function RecordingSessionProvider({ children, services = null }) {
 
         tick();
         durationTimerRef.current = window.setInterval(tick, 1000);
-    }, [isNative, setSessionSnapshot, stopDurationTimer, updateDuration]);
+    }, [isNative, queueRemoteSessionUpdate, setSessionSnapshot, stopDurationTimer, updateDuration]);
 
     const resetInMemorySession = useCallback((updater = null) => {
         audioBlobRef.current = null;
@@ -408,8 +426,21 @@ export function RecordingSessionProvider({ children, services = null }) {
                 finalized_at: new Date().toISOString(),
             },
         };
-        await serviceRef.current.apiClient.updateRecordingSession(remoteSession.id, { sourceConfig });
+        // Earlier state updates (start/pause/resume) should land before 'stopped', but a hung
+        // request must not hold the recording hostage: after REMOTE_UPDATE_DRAIN_TIMEOUT_MS we
+        // finalize anyway. Then the chain is retired: updates still queued are dropped, the
+        // next recording starts a fresh chain instead of waiting behind a hung request, and a
+        // hung request that lands after stop matches no live row (updateLiveRecordingSession).
+        let drainTimer;
+        await Promise.race([
+            remoteUpdateChainRef.current,
+            new Promise((resolve) => { drainTimer = setTimeout(resolve, REMOTE_UPDATE_DRAIN_TIMEOUT_MS); }),
+        ]);
+        clearTimeout(drainTimer);
+        remoteUpdateEpochRef.current += 1;
+        remoteUpdateChainRef.current = Promise.resolve();
         await serviceRef.current.apiClient.finalizeRecordingSession(remoteSession.id, {
+            sourceConfig,
             durationMs: durationRef.current * 1000,
             chunkCount: chunkSequenceRef.current,
             uploadedCount: Number.isInteger(verifiedCount) ? verifiedCount : uploadedChunkCountRef.current,
@@ -526,24 +557,20 @@ export function RecordingSessionProvider({ children, services = null }) {
                 if (health.disconnectedAtMs == null) {
                     health.disconnectedAtMs = durationRef.current * 1000;
                 }
-                void serverSessionPromiseRef.current?.then((remoteSession) => (
-                    remoteSession?.id
-                        ? serviceRef.current.apiClient.updateRecordingSession(remoteSession.id, {
-                            sourceConfig: {
-                                microphone: true,
-                                tabAudio: Boolean(recordingOptionsRef.current?.includeTabAudio),
-                                platform: isNative ? 'ios' : 'web',
-                                live_transcription: {
-                                    state: 'unavailable',
-                                    failure_kind: isConfigurationError ? 'configuration' : 'temporary',
-                                    disconnected_ranges: health.disconnectedRanges,
-                                    disconnected_at_ms: health.disconnectedAtMs,
-                                    completed_healthily: false,
-                                },
-                            },
-                        })
-                        : null
-                )).catch(() => {});
+                void queueRemoteSessionUpdate({
+                    sourceConfig: {
+                        microphone: true,
+                        tabAudio: Boolean(recordingOptionsRef.current?.includeTabAudio),
+                        platform: isNative ? 'ios' : 'web',
+                        live_transcription: {
+                            state: 'unavailable',
+                            failure_kind: isConfigurationError ? 'configuration' : 'temporary',
+                            disconnected_ranges: health.disconnectedRanges,
+                            disconnected_at_ms: health.disconnectedAtMs,
+                            completed_healthily: false,
+                        },
+                    },
+                });
                 setSessionSnapshot((prev) => ({
                     ...prev,
                     transcriptState: 'failed',
@@ -562,7 +589,7 @@ export function RecordingSessionProvider({ children, services = null }) {
             ...(isNative ? { encoding: 'linear16', sampleRate: 16000, channels: 1 } : {}),
         }).catch(() => {});
         return transcriptionClient;
-    }, [handleTranscriptSegment, isNative, setSessionSnapshot]);
+    }, [handleTranscriptSegment, isNative, queueRemoteSessionUpdate, setSessionSnapshot]);
 
     const initializeRecordingPipeline = useCallback((noteId, noteTitle, options, localSessionId) => {
         const sourceConfig = {
@@ -880,12 +907,10 @@ export function RecordingSessionProvider({ children, services = null }) {
             sessionRef.current = nextSnapshot;
             setSession(nextSnapshot);
             persistRecordingState(nextSnapshot);
-            void serverSessionPromiseRef.current?.then((remote) => (
-                remote?.id ? serviceRef.current.apiClient.updateRecordingSession(remote.id, {
-                    state: 'recording',
-                    startedAt: new Date(startedAt).toISOString(),
-                }) : null
-            )).catch(() => {});
+            void queueRemoteSessionUpdate({
+                state: 'recording',
+                startedAt: new Date(startedAt).toISOString(),
+            });
             await startLiveActivity(nextSnapshot.activeNoteId, nextSnapshot.activeNoteTitle, startedAt);
             startDurationTicker(startedAt);
         } catch (error) {
@@ -913,6 +938,7 @@ export function RecordingSessionProvider({ children, services = null }) {
         isNative,
         initializeRecordingPipeline,
         persistRecordingState,
+        queueRemoteSessionUpdate,
         releaseWebMediaResources,
         setSession,
         setSessionSnapshot,
@@ -935,10 +961,8 @@ export function RecordingSessionProvider({ children, services = null }) {
         }
         stopDurationTimer();
         setSessionSnapshot((prev) => ({ ...prev, state: 'paused' }));
-        void serverSessionPromiseRef.current?.then((remote) => (
-            remote?.id ? serviceRef.current.apiClient.updateRecordingSession(remote.id, { state: 'paused' }) : null
-        )).catch(() => {});
-    }, [isNative, setSessionSnapshot, stopDurationTimer]);
+        void queueRemoteSessionUpdate({ state: 'paused' });
+    }, [isNative, queueRemoteSessionUpdate, setSessionSnapshot, stopDurationTimer]);
 
     const resume = useCallback((confirmedLongRecording = false) => {
         if (sessionRef.current.state !== 'paused') return;
@@ -958,10 +982,8 @@ export function RecordingSessionProvider({ children, services = null }) {
             requiresContinuation: false,
         }));
         startDurationTicker(resumedAt);
-        void serverSessionPromiseRef.current?.then((remote) => (
-            remote?.id ? serviceRef.current.apiClient.updateRecordingSession(remote.id, { state: 'recording' }) : null
-        )).catch(() => {});
-    }, [isNative, setSessionSnapshot, startDurationTicker]);
+        void queueRemoteSessionUpdate({ state: 'recording' });
+    }, [isNative, queueRemoteSessionUpdate, setSessionSnapshot, startDurationTicker]);
 
     const continueRecording = useCallback(() => {
         if (!sessionRef.current.requiresContinuation) return;

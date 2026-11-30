@@ -7,7 +7,7 @@ on:
 
 jobs:
   server:
-    name: Server (lint-free) tests
+    name: Server lint and tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -20,6 +20,8 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
+      - name: Lint (must be error-free)
+        run: npx eslint .
       - name: Unit tests
         run: npx vitest run
       - name: Production audit (report only)
@@ -37,6 +39,8 @@ jobs:
         working-directory: client
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # merge base for the new-files-are-TypeScript check
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -45,6 +49,17 @@ jobs:
       - run: npm ci
       - name: Lint (must be error-free)
         run: npx eslint .
+      - name: Type-check (TypeScript files and // @ts-check JS)
+        run: npx tsc -p .
+      - name: New files under src/ are TypeScript
+        if: github.event_name == 'pull_request'
+        run: |
+          node scripts/check-new-ts-files.mjs --base "origin/${{ github.base_ref }}"
+      - name: Changed files have no unlabelled icon-only buttons
+        if: github.event_name == 'pull_request'
+        run: |
+          files=$(git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- 'src/**/*.jsx' 'src/**/*.tsx' | sed 's#^client/##')
+          if [ -n "$files" ]; then npx eslint --rule '{"riven/icon-button-label": "error"}' $files; fi
       - name: Unit tests
         run: npx vitest run
       - name: Build
@@ -70,6 +85,40 @@ jobs:
       - name: Production audit (report only)
         run: npm audit --omit=dev || true
 
+  secrets:
+    name: Secret scan (TruffleHog, verified only)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Backstop for the pre-commit hook, which is skippable with --no-verify.
+      - uses: trufflesecurity/trufflehog@v3.88.0
+        with:
+          extra_args: --results=verified
+
+  knip:
+    name: Dead code and dependency check (knip)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+            server/package-lock.json
+      # knip resolves imports against each workspace's installed packages.
+      - run: npm ci
+      - run: npm ci --ignore-scripts
+        working-directory: client
+      - run: npm ci
+        working-directory: server
+      - name: knip (fails on unused files/dependencies, unlisted dependencies)
+        run: npx knip
+
   edge-functions:
     name: Edge Function unit tests
     runs-on: ubuntu-latest
@@ -82,6 +131,13 @@ jobs:
         with:
           deno-version: v2.x
       - run: deno test --allow-env _shared/*.test.ts
+      # Excluded rules (deno.json): no-import-prefix (URL imports are deliberate),
+      # no-explicit-any and require-await (193 existing findings, cleanup tracked in
+      # docs/health-audit.md #4). Every other rule fails the build.
+      - name: Lint
+        run: deno lint
+      - name: Type-check every function
+        run: deno check */index.ts
 
   database:
     name: Database migrations and pgTAP tests

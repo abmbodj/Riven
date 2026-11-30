@@ -4,6 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, Loader2 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../hooks/useToast';
+import { useAuth } from '../hooks/useAuth';
 import useMediaQuery from '../hooks/useMediaQuery.js';
 import SubjectRenderer from '../components/ui/SubjectRenderer';
 import RiverMascot from '../components/study/RiverMascot.jsx';
@@ -21,6 +22,7 @@ import {
 } from '../utils/studyGuides.js';
 import { xpProgress as getXpProgress } from '../utils/leveling';
 import { buildTeachBeats } from '../utils/teachBeats.js';
+import { enqueueTutorGrade, flushTutorGradeQueue } from '../utils/tutorGradeQueue';
 
 const PANEL_EASE = [0.22, 1, 0.36, 1];
 
@@ -300,6 +302,10 @@ function MobileSessionActionTray({ children }) {
 export default function GuideView() {
     const { id } = useParams();
     const navigate = useNavigate();
+    const userId = useAuth().user?.id ?? null;
+    // The server grades against its stored copy of this card and records the outcome; XP is
+    // awarded only from recorded outcomes (docs/design/study-session-xp.md).
+    const gradeForThisGuide = useCallback((payload) => api.gradeTutorAnswer({ ...payload, guideId: id }), [id]);
     const toast = useToast();
     const toastRef = useRef(toast);
     // Structural mobile/desktop chrome must follow viewport width only.
@@ -344,6 +350,14 @@ export default function GuideView() {
     useEffect(() => {
         toastRef.current = toast;
     }, [toast]);
+
+    // Resubmit answers graded offline (here or in an earlier visit) once we are online.
+    useEffect(() => {
+        const flush = () => { flushTutorGradeQueue(userId, api.gradeTutorAnswer).catch(() => {}); };
+        flush();
+        window.addEventListener('online', flush);
+        return () => window.removeEventListener('online', flush);
+    }, [userId]);
 
     // Celebrate when finishing a session pushes the user to a new level.
     useEffect(() => {
@@ -517,6 +531,14 @@ export default function GuideView() {
         });
 
         try {
+            // Let answers graded offline reach the server first so this session's XP counts
+            // them; bounded so a bad connection never holds up finishing the session.
+            if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+                await Promise.race([
+                    flushTutorGradeQueue(userId, api.gradeTutorAnswer).catch(() => 0),
+                    new Promise((resolve) => { setTimeout(resolve, 5000); }),
+                ]);
+            }
             const payload = await api.completeStudyCoachSession({
                 guideId: id,
                 guideData,
@@ -555,7 +577,7 @@ export default function GuideView() {
             toastRef.current.error(message);
             finalizingRef.current = false;
         }
-    }, [explainRevealed, guide?.class_id, guideData, id, studyState, teachSection]);
+    }, [explainRevealed, guide?.class_id, guideData, id, studyState, teachSection, userId]);
 
     const moveToNextCard = useCallback(async (baseState, { allowIncompleteFinish = true } = {}) => {
         if (!guideData || !currentCard) return;
@@ -968,8 +990,9 @@ export default function GuideView() {
                 guideData,
                 currentCard,
                 answer,
-                api.gradeTutorAnswer,
+                gradeForThisGuide,
             );
+            if (evaluation.gradedOffline) enqueueTutorGrade(userId, { guideId: id, cardId: currentCard.id, studentAnswer: answer });
             if (evaluation.outcome === 'empty') {
                 // "idk"-style answers: same gentle nudge, no attempt recorded.
                 setRiverState(getFeedbackState('empty'));
@@ -1117,8 +1140,9 @@ export default function GuideView() {
                 guideData,
                 currentCard,
                 refinedAnswer,
-                api.gradeTutorAnswer,
+                gradeForThisGuide,
             );
+            if (evaluation.gradedOffline) enqueueTutorGrade(userId, { guideId: id, cardId: currentCard.id, studentAnswer: refinedAnswer });
             setAnswer(refinedAnswer);
             setRefinedAnswer('');
             await commitFeedback(composeGradeOutcome(evaluation));

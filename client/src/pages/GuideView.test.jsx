@@ -20,6 +20,10 @@ vi.mock('../api', () => ({
   },
 }));
 
+vi.mock('../hooks/useAuth', () => ({
+  useAuth: () => ({ user: { id: 7 } }),
+}));
+
 vi.mock('../hooks/useToast', () => ({
   useToast: () => ({
     error: vi.fn(),

@@ -202,6 +202,17 @@ const makeSharedSchedule = ({
   };
 };
 
+// "or propose a time" used to seed today 18:00 even after 18:00, which the sheet rejects
+// as past (health audit #16). Pin the clock to the evening so these tests guard the fix.
+// Only Date is faked; timers stay real for waitFor.
+const pinClockToEvening = () => {
+  const evening = new Date();
+  evening.setHours(21, 0, 0, 0);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(evening);
+  return evening;
+};
+
 describe('GroupDetails upload flow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -261,6 +272,7 @@ describe('GroupDetails upload flow', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -362,6 +374,10 @@ describe('GroupDetails upload flow', () => {
   });
 
   it('proposes a meetup without creating or navigating into a cram session', async () => {
+    const now = pinClockToEvening();
+    const tomorrowSixPm = new Date(now);
+    tomorrowSixPm.setDate(tomorrowSixPm.getDate() + 1);
+    tomorrowSixPm.setHours(18, 0, 0, 0);
     renderGroupDetails();
 
     await waitFor(() => {
@@ -387,6 +403,7 @@ describe('GroupDetails upload flow', () => {
         expect.objectContaining({
           topic: 'Chapter 5 review',
           location_label: 'Library East',
+          start_at: tomorrowSixPm.toISOString(),
         }),
       );
     });
@@ -619,6 +636,7 @@ describe('GroupDetails upload flow', () => {
   });
 
   it('keeps the meetup composer open and shows an error when creating a meetup fails', async () => {
+    pinClockToEvening();
     authApi.createGroupMeetup.mockRejectedValueOnce(new Error('Create failed'));
 
     renderGroupDetails();

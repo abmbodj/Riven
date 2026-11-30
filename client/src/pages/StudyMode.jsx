@@ -15,6 +15,27 @@ import SubjectRenderer from '../components/ui/SubjectRenderer';
 
 const SESSION_STORAGE_PREFIX = 'riven-study-session';
 
+// One study_sessions row per sitting, identified by the deck and the sitting's start time:
+// every save (each tab hide, then unmount) sends the running totals through saveStudySitting,
+// which updates that row, so hiding the tab, a retried save or leaving and resuming never
+// adds rows (referrals and deck stats count rows). The start time rides in the resume
+// snapshot. `studied` is what the last save sent; `saving` keeps saves in order. Restart /
+// Start fresh save the current sitting, then begin a new one.
+// A new sitting's start, strictly after the previous one even on a coarse clock, so the two
+// never share a row.
+const nextSittingStart = (previousStartedAt) => {
+    const previousMs = Date.parse(previousStartedAt);
+    const nowMs = Date.now();
+    return new Date(Number.isFinite(previousMs) && nowMs <= previousMs ? previousMs + 1 : nowMs).toISOString();
+};
+const newSitting = (deckId, startedAt = new Date().toISOString(), streak = false) => ({
+    deckId,
+    startedAt,
+    studied: 0,
+    streak,
+    saving: Promise.resolve(),
+});
+
 function getSessionStorageKey(deckId) {
     return `${SESSION_STORAGE_PREFIX}:${deckId}`;
 }
@@ -55,6 +76,8 @@ export default function StudyMode() {
     const [spacedRepetitionMode, setSpacedRepetitionMode] = useState(false);
     const [cardsCorrect, setCardsCorrect] = useState(0);
     const [cardsStudied, setCardsStudied] = useState(0);
+    const sittingRef = useRef(newSitting(id));
+    const flushSittingRef = useRef(() => {});
     const activeSegmentStartedAtRef = useRef(null);
     const sessionDataRef = useRef({ cardsStudied: 0, cardsCorrect: 0, activeDurationSeconds: 0 });
     const { incrementStreak } = useStreakContext();
@@ -71,6 +94,7 @@ export default function StudyMode() {
     const [didResumeSession, setDidResumeSession] = useState(false);
     const progressBarRef = useRef(null);
     const navigationTimeoutRef = useRef(null);
+    const ratingInFlightRef = useRef(false);
     const currentCard = cards[currentIndex] ?? null;
 
     const getFlipResetDelay = useCallback(() => {
@@ -124,8 +148,11 @@ export default function StudyMode() {
     }, [activeDurationSeconds, cardsStudied, cardsCorrect]);
 
     useEffect(() => {
+        // A deck that answers after the route moved to another deck must not overwrite it.
+        let cancelled = false;
         // Hearts are non-critical — fetch in parallel without blocking card render
         api.getHeartsStatus().then(heartsData => {
+            if (cancelled) return;
             setHeartsStatus(heartsData);
             if (!heartsData.isUnlimited && heartsData.hearts <= 0) {
                 setShowOutOfHearts(true);
@@ -134,6 +161,7 @@ export default function StudyMode() {
 
         // Deck is the critical path — show cards as soon as it arrives
         api.getDeck(id).then((data) => {
+            if (cancelled) return;
             const sortedCards = sortForStudy(data.cards);
             let nextCards = sortedCards;
             let nextIndex = 0;
@@ -158,6 +186,12 @@ export default function StudyMode() {
                         nextCardsCorrect = snapshot.cardsCorrect || 0;
                         nextActiveDurationSeconds = Number(snapshot.activeDurationSeconds || 0);
                         hasResumedSession = Boolean(snapshot.cardsStudied || snapshot.currentIndex || snapshot.isShuffled || snapshot.spacedRepetitionMode);
+                        if (typeof snapshot.sittingStartedAt === 'string' && snapshot.sittingStartedAt) {
+                            // Same sitting as the earlier visit, which saved it up to here: later
+                            // saves update its row, and opening the deck without studying saves
+                            // (and counts toward the streak) nothing.
+                            sittingRef.current = { ...newSitting(id, snapshot.sittingStartedAt), studied: nextCardsStudied };
+                        }
                     } catch {
                         window.localStorage.removeItem(getSessionStorageKey(id));
                     }
@@ -181,8 +215,9 @@ export default function StudyMode() {
             setElapsedMinutes(getElapsedMinutes(nextActiveDurationSeconds, now, now));
             setLoading(false);
         }).catch(() => {
-            setLoading(false);
+            if (!cancelled) setLoading(false);
         });
+        return () => { cancelled = true; };
     }, [id]);
 
     useEffect(() => {
@@ -201,6 +236,7 @@ export default function StudyMode() {
             cardsCorrect,
             activeDurationSeconds: persistedActiveDurationSeconds,
             cardOrder: cards.map((card) => String(card.id)),
+            sittingStartedAt: sittingRef.current.startedAt,
         }));
     }, [
         activeDurationSeconds,
@@ -216,22 +252,44 @@ export default function StudyMode() {
         spacedRepetitionMode,
     ]);
 
-    // Save session when leaving (using ref to avoid stale closure)
+    // Save the session when leaving, and also when the page is hidden or unloaded: closing the
+    // tab or killing the app never runs the unmount cleanup. Each save sends only what was not
+    // saved yet, so backgrounding mid-session and finishing later never counts a card twice.
+    // incrementStreak is read through a ref so a new identity does not re-run this effect
+    // (which used to save a partial session and then the cumulative one again).
+    const incrementStreakRef = useRef(incrementStreak);
+    useEffect(() => { incrementStreakRef.current = incrementStreak; }, [incrementStreak]);
     useEffect(() => {
         const currentId = id;
-        return () => {
+        if (sittingRef.current.deckId !== currentId) sittingRef.current = newSitting(currentId);
+        const flush = () => {
+            const sitting = sittingRef.current;
             const { cardsStudied, cardsCorrect, activeDurationSeconds } = sessionDataRef.current;
-            if (cardsStudied > 0) {
-                const duration = getCurrentSessionDurationSeconds(
-                    activeDurationSeconds,
-                    activeSegmentStartedAtRef.current,
-                );
-                api.saveStudySession(currentId, cardsStudied, cardsCorrect, duration, 'study').catch(() => { });
-                // Increment streak when completing a study session
-                incrementStreak();
+            if (cardsStudied <= sitting.studied) return;
+            const duration = getCurrentSessionDurationSeconds(
+                activeDurationSeconds,
+                activeSegmentStartedAtRef.current,
+            );
+            sitting.studied = cardsStudied;
+            sitting.saving = sitting.saving
+                .then(() => api.saveStudySitting(currentId, sitting.startedAt, cardsStudied, cardsCorrect, duration))
+                // Not saved: the next flush re-sends the totals (the save is idempotent).
+                .catch(() => { sitting.studied = 0; });
+            if (!sitting.streak) {
+                sitting.streak = true;
+                incrementStreakRef.current(); // once per session
             }
         };
-    }, [id, incrementStreak]);
+        flushSittingRef.current = flush;
+        const onHidden = () => { if (document.visibilityState === 'hidden') flush(); };
+        document.addEventListener('visibilitychange', onHidden);
+        window.addEventListener('pagehide', flush);
+        return () => {
+            document.removeEventListener('visibilitychange', onHidden);
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+    }, [id]);
 
     const clearPersistedSession = useCallback(() => {
         if (typeof window !== 'undefined') {
@@ -270,7 +328,18 @@ export default function StudyMode() {
     }, [clearPersistedSession, getFlipResetDelay, isFlipped]);
 
     const handleRate = async (rating) => {
-        if (!isFlipped || isTransitioning) return;
+        // isTransitioning is only set after the awaits below, so a key repeat or swipe + tap
+        // could rate the same card twice (FSRS advanced twice, cardsStudied +2).
+        if (!isFlipped || isTransitioning || ratingInFlightRef.current) return;
+        ratingInFlightRef.current = true;
+        try {
+            await rateCurrentCard(rating);
+        } finally {
+            ratingInFlightRef.current = false;
+        }
+    };
+
+    const rateCurrentCard = async (rating) => {
         const card = cards[currentIndex];
         setCardsStudied(c => c + 1);
 
@@ -417,6 +486,8 @@ export default function StudyMode() {
     const showSessionComplete = isSessionComplete || (!spacedRepetitionMode && isLastCard && isFlipped);
 
     const handleRestart = () => {
+        flushSittingRef.current();
+        sittingRef.current = newSitting(id, nextSittingStart(sittingRef.current.startedAt), sittingRef.current.streak);
         if (navigationTimeoutRef.current) {
             clearTimeout(navigationTimeoutRef.current);
         }
@@ -436,6 +507,8 @@ export default function StudyMode() {
     };
 
     const handleFreshStart = () => {
+        flushSittingRef.current();
+        sittingRef.current = newSitting(id, nextSittingStart(sittingRef.current.startedAt), sittingRef.current.streak);
         const now = Date.now();
         clearPersistedSession();
         const sortedCards = sortForStudy(cards);
@@ -575,6 +648,8 @@ export default function StudyMode() {
     ) : (
         <div className="grid w-full grid-cols-[3.5rem_minmax(0,1fr)_3.5rem] items-center gap-4">
             <button
+                type="button"
+                aria-label="Previous card"
                 onClick={handlePrev}
                 disabled={currentIndex === 0 || isTransitioning}
                 className="flex h-14 w-14 items-center justify-center rounded-xl glass-panel disabled:opacity-30 active:scale-[0.9] transition-transform"
@@ -592,6 +667,8 @@ export default function StudyMode() {
             </button>
 
             <button
+                type="button"
+                aria-label="Next card"
                 onClick={handleNext}
                 disabled={isLastCard || isTransitioning}
                 className="flex h-14 w-14 items-center justify-center rounded-xl glass-panel disabled:opacity-30 active:scale-[0.9] transition-transform"

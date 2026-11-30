@@ -313,7 +313,7 @@ describe('authApi decks and study PostgREST', () => {
       error: null,
     });
     const sessionSelect = vi.fn().mockReturnValue({ single: sessionSingle });
-    const sessionInsert = vi.fn().mockReturnValue({ select: sessionSelect });
+    const sessionUpsert = vi.fn().mockReturnValue({ select: sessionSelect });
 
     const deckEq = vi.fn().mockResolvedValue({ data: null, error: null });
     const deckUpdate = vi.fn().mockReturnValue({ eq: deckEq });
@@ -341,22 +341,23 @@ describe('authApi decks and study PostgREST', () => {
     const statsCardsSelect = vi.fn().mockReturnValue({ eq: statsCardsEq });
 
     supabase.from
-      .mockReturnValueOnce({ insert: sessionInsert })
+      .mockReturnValueOnce({ upsert: sessionUpsert })
       .mockReturnValueOnce({ update: deckUpdate })
       .mockReturnValueOnce({ select: statsSessionSelect })
       .mockReturnValueOnce({ select: statsCardsSelect });
 
-    const savedSession = await authApi.saveStudySession(7, 12, 9, 480, 'study');
+    const savedSession = await authApi.saveStudySitting(7, '2026-03-13T11:50:00.000Z', 12, 9, 480);
     const stats = await authApi.getDeckStats(7);
 
-    expect(sessionInsert).toHaveBeenCalledWith({
+    expect(sessionUpsert).toHaveBeenCalledWith({
       deck_id: 7,
       cards_studied: 12,
       cards_correct: 9,
       duration_seconds: 480,
       session_type: 'study',
       xp_earned: 0,
-    });
+      started_at: '2026-03-13T11:50:00.000Z',
+    }, { onConflict: 'deck_id,started_at' });
     expect(deckUpdate).toHaveBeenCalledWith({ last_studied: expect.any(String) });
     expect(deckEq).toHaveBeenCalledWith('id', 7);
     expect(savedSession).toEqual({
@@ -434,6 +435,29 @@ describe('authApi decks and study PostgREST', () => {
     expect(cachedSummary).toEqual(summary);
 
     vi.useRealTimers();
+  });
+
+  it('never serves one account the cached weekly summary of another in the same tab', async () => {
+    const mockSummaryQueries = (deckIds, sessions) => {
+      const deckEq = vi.fn().mockResolvedValue({ data: deckIds.map((id) => ({ id })), error: null });
+      const sessionOrder = vi.fn().mockResolvedValue({ data: sessions, error: null });
+      supabase.from
+        .mockReturnValueOnce({ select: vi.fn().mockReturnValue({ eq: deckEq }) })
+        .mockReturnValueOnce({ select: vi.fn().mockReturnValue({ in: vi.fn().mockReturnValue({ gte: vi.fn().mockReturnValue({ order: sessionOrder }) }) }) });
+      return deckEq;
+    };
+    const recent = new Date().toISOString();
+
+    mockSummaryQueries([7], [{ cards_studied: 9, cards_correct: 9, duration_seconds: 60, created_at: recent }]);
+    expect((await authApi.getWeeklySummary('UTC')).cards_studied).toBe(9);
+
+    // Another account signs in in the same tab.
+    authApi.setToken('other-supabase-token');
+    globalThis.fetch = vi.fn().mockResolvedValue(buildJsonResponse({ id: 77, email: 'other@example.com', username: 'other' }));
+    const deckEq = mockSummaryQueries([], []);
+    const summary = await authApi.getWeeklySummary('UTC');
+    expect(deckEq).toHaveBeenCalledWith('user_id', 77);
+    expect(summary.cards_studied).toBe(0);
   });
 
   it('returns an empty seven-day weekly summary when the user has no owned decks', async () => {

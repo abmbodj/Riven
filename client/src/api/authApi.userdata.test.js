@@ -558,12 +558,14 @@ describe('authApi user-owned profile data via Supabase', () => {
       personalStats: { total_answered: 10, total_correct: 8 },
     });
 
-    expect(supabase.rpc).toHaveBeenNthCalledWith(1, 'list_user_groups', {});
+    // no args: postgrest-js defaults them to {} on the wire
+    expect(supabase.rpc).toHaveBeenNthCalledWith(1, 'list_user_groups');
     expect(supabase.rpc).toHaveBeenNthCalledWith(2, 'get_group_details', { target_group_id: 'group-1' });
     expect(supabase.rpc).toHaveBeenNthCalledWith(3, 'list_group_members', { target_group_id: 'group-1' });
     expect(supabase.rpc).toHaveBeenNthCalledWith(4, 'list_group_decks', { target_group_id: 'group-1' });
     expect(supabase.rpc).toHaveBeenNthCalledWith(5, 'list_group_folders', { target_group_id: 'group-1' });
-    expect(supabase.rpc).toHaveBeenNthCalledWith(6, 'list_group_files', { target_group_id: 'group-1', target_folder_id: null });
+    // target_folder_id omitted for the root folder: the SQL parameter defaults to NULL
+    expect(supabase.rpc).toHaveBeenNthCalledWith(6, 'list_group_files', { target_group_id: 'group-1', target_folder_id: undefined });
     expect(supabase.rpc).toHaveBeenNthCalledWith(7, 'list_group_sessions', { target_group_id: 'group-1' });
     expect(supabase.rpc).toHaveBeenNthCalledWith(8, 'get_group_session_results', { target_session_id: 'session-1' });
   });

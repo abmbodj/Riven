@@ -122,8 +122,10 @@ export const processStripeWebhookEvent = async ({
         tier = verifiedSession.mode === 'subscription' ? 'supporter' : 'lifetime';
         verifiedSubscriptionId = resolveEntityId(verifiedSession.subscription) || verifiedSubscriptionId;
       } catch (fetchError) {
-        logger.error(`[Stripe Webhook] Failed to re-fetch session ${session.id}:`, fetchError?.message || fetchError);
-        tier = session.metadata?.tier || 'supporter';
+        // Never grant access without a verified 'paid' session (a delayed payment method can
+        // still be unpaid here). Throwing releases the claim, so Stripe retries this event.
+        logger.error(`[Stripe Webhook] Failed to re-fetch session ${session.id}; will retry:`, fetchError?.message || fetchError);
+        throw fetchError;
       }
 
       logger.info(`[Stripe Webhook] Fulfillment starting for user ${userId} -> ${tier}`);
@@ -136,13 +138,22 @@ export const processStripeWebhookEvent = async ({
         ? await fetchSubscriptionExpiresAt(stripe, stripeSubscriptionId, logger)
         : null;
 
+      // A subscription checkout must never replace a lifetime purchase: Stripe can deliver
+      // (or retry) a monthly checkout after the lifetime one, and a later
+      // subscription.deleted would then drop the buyer to free (findings #4).
       const updated = await persistence.updateUserFromCheckout({
         userId: Number(userId),
         tier,
         stripeCustomerId,
         stripeSubscriptionId,
         expiresAt,
+        preserveLifetime: tier === 'supporter',
       });
+
+      if (updated === 'kept-lifetime') {
+        logger.warn(`[Stripe Webhook] User ${userId} is lifetime; ignoring subscription checkout ${session.id}.`);
+        return { outcome: 'checkout-kept-lifetime', tier: 'lifetime' };
+      }
 
       if (!updated) {
         logger.error(`[Stripe Webhook] Failed to update user ${userId}: User not found in database.`);
@@ -223,8 +234,9 @@ export const processStripeWebhookEvent = async ({
           return { outcome: 'subscription-delete-skipped-still-subscribed' };
         }
       } catch (listError) {
-        logger.error('[Stripe Webhook] Failed to list subscriptions before downgrade:', listError?.message || listError);
-        return { outcome: 'subscription-delete-list-error' };
+        // Acknowledging here would drop the cancellation for good; throw so Stripe retries.
+        logger.error('[Stripe Webhook] Failed to list subscriptions before downgrade; will retry:', listError?.message || listError);
+        throw listError;
       }
 
       // Store the (past) period end so the live gate and reconcile have consistent state.

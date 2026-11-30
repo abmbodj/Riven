@@ -1005,7 +1005,8 @@ describe('authApi direct messages via Supabase', () => {
 
     expect(supabase.rpc).toHaveBeenCalledWith('list_group_messages', {
       target_group_id: 'group-1',
-      before_id: null,
+      // omitted when there is no cursor: the SQL parameter defaults to NULL
+      before_id: undefined,
       page_limit: 50,
     });
     expect(messages.map((message) => message.id)).toEqual(['older', 'newer']);

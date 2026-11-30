@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   ensureUniqueJoinCode,
   extractGroupFileStoragePath,
+  joinGroupAction,
   leaveGroupAction,
+  removeGroupMemberAction,
   removeSharedDeckAction,
 } from '../../supabase/functions/_shared/groupActionsCore.mjs';
 
@@ -24,42 +26,46 @@ describe('groupActionsCore', () => {
     expect(attempts).toEqual(['RIV-AAA', 'RIV-BBB']);
   });
 
-  it('blocks the last admin from leaving while other members remain', async () => {
-    await expect(leaveGroupAction({
-      actorId: 7,
-      groupId: 'group-1',
-      loadMembership: async () => ({ role: 'admin' }),
-      countAdmins: async () => 1,
-      countMembers: async () => 3,
-      deleteGroup: async () => {},
-      removeMembership: async () => {},
-    })).rejects.toMatchObject({
-      message: 'You must promote another admin before leaving, or delete the group.',
-      status: 400,
-    });
-  });
-
-  it('deletes the group when the last admin is also the last member', async () => {
-    const deletedGroups = [];
-    const removedMemberships = [];
-
+  it('reports the longest-standing member promoted when the sole admin leaves', async () => {
+    const calls = [];
     const result = await leaveGroupAction({
       actorId: 7,
       groupId: 'group-1',
-      loadMembership: async () => ({ role: 'admin' }),
-      countAdmins: async () => 1,
-      countMembers: async () => 1,
-      deleteGroup: async (groupId) => {
-        deletedGroups.push(groupId);
-      },
-      removeMembership: async (groupId, userId) => {
-        removedMemberships.push({ groupId, userId });
-      },
+      leaveGroup: async (groupId, userId) => { calls.push([groupId, userId]); return { outcome: 'left', promoted_user_id: 12 }; },
     });
+    expect(result).toEqual({ message: 'Left group successfully', promotedUserId: 12 });
+    expect(calls).toEqual([['group-1', 7]]);
+  });
 
-    expect(result).toEqual({ message: 'Group deleted as the last member left' });
-    expect(deletedGroups).toEqual(['group-1']);
-    expect(removedMemberships).toEqual([]);
+  it('maps leave outcomes: last member deletes the group, non-member is 404', async () => {
+    await expect(leaveGroupAction({ actorId: 7, groupId: 'g', leaveGroup: async () => ({ outcome: 'deleted_group', promoted_user_id: null }) }))
+      .resolves.toEqual({ message: 'Group deleted as the last member left' });
+    await expect(leaveGroupAction({ actorId: 7, groupId: 'g', leaveGroup: async () => ({ outcome: 'left', promoted_user_id: null }) }))
+      .resolves.toEqual({ message: 'Left group successfully' });
+    await expect(leaveGroupAction({ actorId: 7, groupId: 'g', leaveGroup: async () => ({ outcome: 'not_member' }) }))
+      .rejects.toMatchObject({ status: 404 });
+  });
+
+  it('maps join outcomes without raw database errors', async () => {
+    const base = { actorId: 4, joinCode: ' riv-abc ', isActorBanned: async () => false };
+    const codes = [];
+    await expect(joinGroupAction({ ...base, joinByCode: async (code) => { codes.push(code); return { outcome: 'joined', group_id: 'g', group_name: 'Bio' }; } }))
+      .resolves.toEqual({ message: 'Successfully joined group', group: { id: 'g', name: 'Bio' } });
+    expect(codes).toEqual(['RIV-ABC']);
+    await expect(joinGroupAction({ ...base, joinByCode: async () => ({ outcome: 'already_member', group_id: 'g', group_name: 'Bio' }) }))
+      .rejects.toMatchObject({ status: 400, group: { id: 'g', name: 'Bio' } });
+    await expect(joinGroupAction({ ...base, joinByCode: async () => ({ outcome: 'invalid_code', group_id: null, group_name: null }) }))
+      .rejects.toMatchObject({ status: 404 });
+    await expect(joinGroupAction({ ...base, isActorBanned: async () => true, joinByCode: async () => { throw new Error('not called'); } }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
+  it('maps remove outcomes and refuses self-removal before touching the database', async () => {
+    const base = { actorId: 1, groupId: 'g', targetUserId: 2 };
+    await expect(removeGroupMemberAction({ ...base, removeMember: async () => 'removed' })).resolves.toEqual({ message: 'User removed successfully' });
+    await expect(removeGroupMemberAction({ ...base, removeMember: async () => 'not_admin' })).rejects.toMatchObject({ status: 403 });
+    await expect(removeGroupMemberAction({ ...base, removeMember: async () => 'not_member' })).rejects.toMatchObject({ status: 404 });
+    await expect(removeGroupMemberAction({ ...base, targetUserId: 1, removeMember: async () => { throw new Error('not called'); } })).rejects.toMatchObject({ status: 400 });
   });
 
   it('allows the original sharer to remove a shared deck without admin rights', async () => {

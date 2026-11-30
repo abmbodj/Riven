@@ -11,6 +11,8 @@ import {
   normalizeGuideStudyState,
 } from '../_shared/studyGuideCore.mjs';
 import { levelFromXp } from '../_shared/leveling.mjs';
+import { planTutorAwards } from '../_shared/tutorXpCore.mjs';
+import { raiseStudyLevel } from '../_shared/studyLevel.ts';
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
@@ -67,48 +69,6 @@ const updateStreakData = (currentValue: unknown, nowIso: string) => {
     longestStreak: Math.max(toNumber(current.longestStreak, 0), nextStreak),
     lastStudyDate: nowIso,
   };
-};
-
-const calculateSessionXp = ({
-  beforeSnapshot,
-  afterSnapshot,
-  delta,
-  mode,
-  sessionOutcome = 'complete',
-}: {
-  beforeSnapshot: any;
-  afterSnapshot: any;
-  delta: any;
-  mode: string;
-  sessionOutcome?: string;
-}) => {
-  const recoveredWeakTopics = Math.max(
-    0,
-    (beforeSnapshot?.masteryBands?.support?.length || 0) - (afterSnapshot?.masteryBands?.support?.length || 0),
-  );
-  const masteryGain = Math.max(0, (afterSnapshot?.averageMastery || 0) - (beforeSnapshot?.averageMastery || 0));
-  const evidenceOfLearning = delta.reviewedSections > 0
-    || delta.masteryDeltaPercent > 0
-    || recoveredWeakTopics > 0;
-
-  if (!evidenceOfLearning) {
-    return 0;
-  }
-
-  const baseXp = (
-    delta.reviewedSections * 20
-    + Math.max(0, delta.masteryDeltaPercent) * 2
-    + recoveredWeakTopics * 18
-    + (mode === 'cram' ? 12 : 0)
-    + (afterSnapshot?.weakCount === 0 ? 8 : 0)
-    + Math.round(masteryGain / 5)
-  );
-
-  if (sessionOutcome === 'stopped_early') {
-    return Math.max(0, Math.round(baseXp * 0.6));
-  }
-
-  return baseXp;
 };
 
 const hasCardInteractionChange = (beforeCard: any = {}, afterCard: any = {}) => (
@@ -217,7 +177,7 @@ serve(async (request) => {
 
     // RIV-020: the authoritative "before" state is what is persisted in the DB — never the
     // client-supplied studyStateBefore. This makes replays/duplicate submits yield a zero
-    // delta (and therefore zero XP) instead of letting a client inflate progress.
+    // delta instead of letting a client inflate progress (XP no longer reads it at all).
     const normalizedBefore = normalizeGuideStudyState(
       normalizedGuideData,
       guide.study_state,
@@ -232,15 +192,37 @@ serve(async (request) => {
     const delta = getSessionDelta(normalizedGuideData, normalizedBefore, normalizedAfter);
     const touchedConceptIds = getTouchedConceptIds(normalizedGuideData, normalizedBefore, normalizedAfter);
     const reviewedConceptIds = getReviewedConceptIds(normalizedGuideData, normalizedBefore, normalizedAfter);
-    // RIV-020: bound single-submission XP so a fabricated "after" state can't mint unlimited XP.
-    const MAX_SESSION_XP = 600;
-    const xpEarned = Math.min(MAX_SESSION_XP, calculateSessionXp({
-      beforeSnapshot,
-      afterSnapshot,
-      delta,
-      mode,
-      sessionOutcome,
-    }));
+    // XP comes only from outcomes grade-tutor-answer recorded against the stored cards, credited
+    // once per unit through award_xp (docs/design/study-session-xp.md). study_state above still
+    // drives the UI, mastery and topic progress, but XP never reads it.
+    const { data: outcomes, error: outcomesError } = await admin
+      .from('tutor_card_outcomes')
+      .select('card_id, outcome, graded_at')
+      .eq('user_id', authUser.id)
+      .eq('guide_id', guideId);
+    if (outcomesError) throw outcomesError;
+
+    const { data: statsBefore, error: statsBeforeError } = await admin
+      .from('study_user_stats')
+      .select('xp_total')
+      .eq('user_id', authUser.id)
+      .maybeSingle();
+    if (statsBeforeError) throw statsBeforeError;
+
+    let xpEarned = 0;
+    let nextXpTotal = toNumber(statsBefore?.xp_total, 0);
+    for (const unit of planTutorAwards({ guideId, outcomes: outcomes || [], mode })) {
+      const { data: award, error: awardError } = await admin.rpc('award_xp', {
+        p_user_id: authUser.id,
+        p_source_type: unit.sourceType,
+        p_source_id: unit.sourceId,
+        p_xp: unit.xp,
+      });
+      if (awardError) throw awardError;
+      const row = Array.isArray(award) ? award[0] : award;
+      xpEarned += toNumber(row?.awarded, 0);
+      nextXpTotal = toNumber(row?.xp_total, nextXpTotal);
+    }
 
     const nowIso = new Date().toISOString();
     const reviewedSections = touchedConceptIds;
@@ -356,7 +338,7 @@ serve(async (request) => {
 
     const { data: existingStats, error: existingStatsError } = await admin
       .from('study_user_stats')
-      .select('xp_total, level, sessions_completed, topics_mastered')
+      .select('sessions_completed')
       .eq('user_id', authUser.id)
       .maybeSingle();
     if (existingStatsError) throw existingStatsError;
@@ -369,22 +351,21 @@ serve(async (request) => {
     if (masteredCountError) throw masteredCountError;
 
     const topicsMastered = toNumber(masteredCount ?? 0, 0);
-    const prevLevel = levelFromXp(toNumber(existingStats?.xp_total, 0));
-    const nextXpTotal = toNumber(existingStats?.xp_total, 0) + xpEarned;
+    const prevLevel = levelFromXp(nextXpTotal - xpEarned);
     const nextLevel = levelFromXp(nextXpTotal);
     const nextSessionsCompleted = toNumber(existingStats?.sessions_completed, 0) + 1;
 
     const { error: statsUpsertError } = await admin
       .from('study_user_stats')
       .upsert({
+        // xp_total is owned by award_xp, and level only rises (raiseStudyLevel).
         user_id: authUser.id,
-        xp_total: nextXpTotal,
-        level: nextLevel,
         last_study_at: nowIso,
         sessions_completed: nextSessionsCompleted,
         topics_mastered: topicsMastered,
       }, { onConflict: 'user_id' });
     if (statsUpsertError) throw statsUpsertError;
+    await raiseStudyLevel(admin, authUser.id, nextLevel);
 
     const { data: userRow, error: userRowError } = await admin
       .from('users')

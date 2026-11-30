@@ -10,7 +10,6 @@ vi.mock('../api', () => ({
     decrementHeart: vi.fn(),
     practiceRefill: vi.fn(),
     reviewCard: vi.fn(),
-    saveStudySession: vi.fn(),
   },
 }));
 
@@ -68,7 +67,6 @@ describe('TestMode', () => {
       isUnlimited: true,
     });
     api.reviewCard.mockResolvedValue({});
-    api.saveStudySession.mockResolvedValue({});
   });
 
   it('shows the assessment workbench before a test starts', async () => {

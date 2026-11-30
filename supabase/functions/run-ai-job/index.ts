@@ -1,6 +1,6 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
 
-import { createJobReporter, ensureInternalJobAuth, normalizeAiJobError } from '../_shared/aiJobs.ts';
+import { createJobReporter, ensureInternalJobAuth, isJobOwnershipLost, LIVE_JOB_STATUSES, normalizeAiJobError } from '../_shared/aiJobs.ts';
 import { buildAiJobRetrySchedule, isRetryableAiJobError } from '../_shared/aiJobRetryCore.mjs';
 import { getCorsHeaders, jsonResponse, normalizeRequestError } from '../_shared/http.ts';
 import { processAiJob } from '../_shared/aiJobProcessors.ts';
@@ -81,18 +81,40 @@ serve(async (request) => {
       return jsonResponse({ ok: true, skipped: true, reason: 'retry_not_due' }, { status: 200 }, request);
     }
 
-    const { data: claimedJob, error: claimError } = await admin
-      .from('ai_jobs')
-      .update({
-        status: 'running',
-        started_at: job.started_at || new Date().toISOString(),
-        next_attempt_at: null,
-      })
-      .eq('id', job.id)
-      .eq('status', 'queued')
-      .select('*')
-      .maybeSingle();
-    if (claimError) throw claimError;
+    // Claim: CAS on status='queued' AND updated_at=<our read>, so the stale copy of
+    // result_payload we write back cannot overwrite something stored meanwhile (e.g. a
+    // transcript from the Deepgram callback). If the row changed but is still queued, re-read
+    // and try again instead of giving up, or the job would wait for the cron.
+    let claimedJob: typeof job | null = null;
+    for (let attempt = 0; attempt < 3 && !claimedJob; attempt += 1) {
+      if (attempt > 0) {
+        const { data: fresh, error: reloadError } = await admin.from('ai_jobs').select('*').eq('id', job.id).maybeSingle();
+        if (reloadError) throw reloadError;
+        if (!fresh || fresh.status !== 'queued') {
+          return jsonResponse({ ok: true, skipped: true, reason: 'claim_lost' }, { status: 200 }, request);
+        }
+        if (fresh.next_attempt_at && new Date(fresh.next_attempt_at).getTime() > Date.now()) {
+          return jsonResponse({ ok: true, skipped: true, reason: 'retry_not_due' }, { status: 200 }, request);
+        }
+        job = fresh;
+      }
+      const { data, error: claimError } = await admin
+        .from('ai_jobs')
+        .update({
+          status: 'running',
+          started_at: job.started_at || new Date().toISOString(),
+          next_attempt_at: null,
+          // Ownership stamp checked by every later write of this worker (createJobReporter).
+          result_payload: { ...(job.result_payload || {}), claim_id: crypto.randomUUID() },
+        })
+        .eq('id', job.id)
+        .eq('status', 'queued')
+        .eq('updated_at', job.updated_at)
+        .select('*')
+        .maybeSingle();
+      if (claimError) throw claimError;
+      claimedJob = data;
+    }
     if (!claimedJob) {
       return jsonResponse({ ok: true, skipped: true, reason: 'claim_lost' }, { status: 200 }, request);
     }
@@ -104,6 +126,10 @@ serve(async (request) => {
         redispatchJob(job.id);
       }
     } catch (error) {
+      if (isJobOwnershipLost(error)) {
+        // Another writer owns the job now (callback, cron reclaim, newer worker): stop quietly.
+        return jsonResponse({ ok: true, skipped: true, reason: 'ownership_lost' }, { status: 200 }, request);
+      }
       const retrySchedule = (job.kind === 'note_enhancement' || job.kind === 'source_ingest') && isRetryableAiJobError(error)
         ? buildAiJobRetrySchedule({
           createdAt: job.created_at,
@@ -114,7 +140,7 @@ serve(async (request) => {
       if (retrySchedule) {
         const normalized = normalizeAiJobError(error);
         const isInvalidOutput = normalized.code === 'AI_OUTPUT_INVALID';
-        const { error: retryError } = await admin
+        const { data: requeued, error: retryError } = await admin
           .from('ai_jobs')
           .update({
             status: 'queued',
@@ -131,15 +157,23 @@ serve(async (request) => {
               next_attempt_at: retrySchedule.nextAttemptAt,
             },
           })
-          .eq('id', job.id);
+          .eq('id', job.id)
+          .eq('result_payload->>claim_id', job.result_payload?.claim_id ?? '')
+          .in('status', [...LIVE_JOB_STATUSES])
+          .select('id');
         if (retryError) throw retryError;
+        if (!requeued?.length) {
+          return jsonResponse({ ok: true, skipped: true, reason: 'ownership_lost' }, { status: 200 }, request);
+        }
         return jsonResponse({
           ok: true,
           retryScheduled: true,
           nextAttemptAt: retrySchedule.nextAttemptAt,
         }, { status: 202 }, request);
       }
-      await createJobReporter(admin, job).fail(error);
+      await createJobReporter(admin, job).fail(error).catch((failError: unknown) => {
+        if (!isJobOwnershipLost(failError)) throw failError;
+      });
       throw error;
     }
 

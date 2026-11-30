@@ -19,6 +19,14 @@ const memoryStore = (() => {
     };
 })();
 
+/**
+ * @typedef {{ getItem(key: string): string | null, setItem(key: string, value: string): void, removeItem(key: string): void }} StorageLike
+ */
+
+/**
+ * @param {'localStorage' | 'sessionStorage'} kind
+ * @returns {Storage | null}
+ */
 export const getSafeStorage = (kind) => {
     if (typeof window === 'undefined') return null;
 
@@ -72,10 +80,12 @@ export const getAuthStorage = ({ defaultMode = AUTH_PERSISTENCE_SESSION } = {}) 
     return getNamedStorage(mode) || memoryStore;
 };
 
+/** @returns {StorageLike} */
 export const getRivenTokenStorage = () => getAuthStorage({
     defaultMode: Capacitor.isNativePlatform() ? AUTH_PERSISTENCE_LOCAL : AUTH_PERSISTENCE_SESSION,
 });
 
+/** @param {(storage: StorageLike) => void} callback */
 export const forEachAuthStorage = (callback) => {
     const storages = [
         getRivenTokenStorage(),

@@ -63,7 +63,9 @@ const isEnhancementJobStalled = (job, now = Date.now()) => {
 
     const recovery = job?.result_payload?.recovery;
     if (recovery?.stage === 'awaiting_callback') {
-        const callbackDeadline = Date.parse(recovery.callback_deadline || '');
+        // The checkpoint field is callback_deadline_at (audioJobRecoveryCore buildRecoveryCheckpoint);
+        // reading callback_deadline showed "stalled" while a long lecture waited for Deepgram.
+        const callbackDeadline = Date.parse(recovery.callback_deadline_at || recovery.callback_deadline || '');
         if (Number.isFinite(callbackDeadline) && callbackDeadline > now) return false;
     }
 
@@ -171,6 +173,9 @@ export default function NoteEditor() {
     const completionRailTimerRef = useRef(null);
     const enhancementContentAppliedRef = useRef(false);
     const handledJobStatesRef = useRef(new Set());
+    // Bumped on every handled job update; an update that awaited (saving branch) checks it so
+    // its late continuation cannot undo a newer update, e.g. re-set enhancing after completed.
+    const enhancementUpdateSeqRef = useRef(0);
     const completionRefreshAttemptedRef = useRef(new Set());
     const enhancementMetricsRef = useRef({
         clickAt: null,
@@ -563,6 +568,7 @@ export default function NoteEditor() {
         if (job?.id && locallyResolvedEnhancementJobsRef.current.has(job.id)) {
             return;
         }
+        const updateSeq = ++enhancementUpdateSeqRef.current;
 
         setActiveEnhancementJob(job || null);
         const previewDoc = getJobPreviewDoc(job);
@@ -593,6 +599,11 @@ export default function NoteEditor() {
                     allowNoteRead: Boolean(job?.result_payload?.note_persisted),
                 });
                 if (resolvedWhileSaving) {
+                    return;
+                }
+                // A newer update (or a local resolve) was handled during the await.
+                if (updateSeq !== enhancementUpdateSeqRef.current
+                    || (job?.id && locallyResolvedEnhancementJobsRef.current.has(job.id))) {
                     return;
                 }
             }
@@ -895,6 +906,18 @@ export default function NoteEditor() {
         return () => { cancelled = true; clearEnhancementPoll(); };
     }, [activeEnhancementJob, clearEnhancementPoll, maybeResolveSavingEnhancementJob, noteId, processTrackedEnhancementJob]);
 
+    // The restore effect must run once per note, not whenever the tracking callbacks get
+    // a new identity. They change on every job update (recorder.setProcessingState makes a
+    // new recorder object), and re-running the effect tore down tracking mid-enhancement:
+    // a job that completed in that gap was never re-tracked and the rail stayed stuck
+    // (docs/state-machines/findings.md #3, verify-note-enhancement U1/U3).
+    const trackEnhancementJobRef = useRef(trackEnhancementJob);
+    const stopEnhancementTrackingRef = useRef(stopEnhancementTracking);
+    useEffect(() => {
+        trackEnhancementJobRef.current = trackEnhancementJob;
+        stopEnhancementTrackingRef.current = stopEnhancementTracking;
+    }, [trackEnhancementJob, stopEnhancementTracking]);
+
     useEffect(() => {
         if (!noteId) return undefined;
 
@@ -913,7 +936,7 @@ export default function NoteEditor() {
                 if (cancelled) return;
 
                 if (job) {
-                    trackEnhancementJob(job.id, job);
+                    trackEnhancementJobRef.current(job.id, job);
                 }
             } catch (error) {
                 console.warn('[NoteEditor] Failed to restore enhancement job', error?.message || error);
@@ -924,9 +947,9 @@ export default function NoteEditor() {
 
         return () => {
             cancelled = true;
-            stopEnhancementTracking();
+            stopEnhancementTrackingRef.current();
         };
-    }, [noteId, stopEnhancementTracking, trackEnhancementJob]);
+    }, [noteId]);
 
     const saveNote = useCallback(async () => {
         if (!noteId && !isNew) return;
@@ -1740,7 +1763,7 @@ export default function NoteEditor() {
                             <button onClick={handleShareNote} className="p-2 text-claude-secondary hover:text-claude-accent transition-colors tap-action" aria-label="Share note">
                                 <Share2 className="w-4 h-4" />
                             </button>
-                            <button onClick={() => setDeleteConfirm(true)} className="p-2 text-claude-secondary hover:text-red-400 transition-colors tap-action">
+                            <button type="button" aria-label="Delete note" onClick={() => setDeleteConfirm(true)} className="p-2 text-claude-secondary hover:text-red-400 transition-colors tap-action">
                                 <Trash2 className="w-4 h-4" />
                             </button>
                         </div>
@@ -1927,6 +1950,8 @@ export default function NoteEditor() {
                                         Enhance
                                     </button>
                                     <button
+                                        type="button"
+                                        aria-label="Discard recording"
                                         onClick={openDiscardAudioConfirm}
                                         className="p-1 text-claude-secondary hover:text-claude-text transition-colors tap-action"
                                     >
@@ -2027,6 +2052,8 @@ export default function NoteEditor() {
                                         Retry
                                     </button>
                                     <button
+                                        type="button"
+                                        aria-label="Discard recording"
                                         onClick={openDiscardAudioConfirm}
                                         className="p-1 text-claude-secondary hover:text-claude-text transition-colors tap-action"
                                     >
