@@ -5,6 +5,18 @@ import { safeFetchObject } from './core/safeFetch';
 import { getAppUserId, registerCurrentUserLoader } from './core/appUser';
 import { getClasses } from './classesApi';
 import {
+    DEFAULT_PET_CUSTOMIZATION,
+    getSupabaseSelfUserRow,
+    isValidProfileUsername,
+    loadCurrentUserRow,
+    mapFriendRow,
+    mapOwnUserRow,
+    mapPublicProfileRow,
+    mapSocialUserRow,
+    parseJsonish,
+    SELF_PROFILE_SELECT,
+} from './core/userRows';
+import {
     normalizeWeeklySummaryTimeZone,
     getTimeZoneDateKey,
     buildWeeklyBreakdownTemplate,
@@ -693,42 +705,7 @@ const isMissingClientMessageIdSchemaError = (error) => {
         );
 };
 
-const DEFAULT_PET_CUSTOMIZATION = {
-    gardenTheme: 'cottage',
-    decorations: [],
-    specialPlants: [],
-};
 
-const SELF_PROFILE_SELECT = [
-    'id',
-    'username',
-    'display_name',
-    'email',
-    'share_code',
-    'avatar',
-    'banner',
-    'bio',
-    'streak_data',
-    'pet_customization',
-    'role',
-    'is_admin',
-    'created_at',
-    'two_fa_enabled',
-    'subscription_tier',
-    'subscription_expires_at',
-    'stripe_customer_id',
-    'stripe_subscription_id',
-    'simulate_free_tier',
-    'email_verified',
-    'onboarding_completed_at',
-    'onboarding_step',
-].join(', ');
-
-const isValidProfileUsername = (username) => (
-    username.length >= 2
-    && username.length <= 30
-    && /^[a-zA-Z0-9_]+$/.test(username)
-);
 
 // Folders, tags: ./organizeApi.ts. Classes, assignments, schedule, calendar sources and
 // Canvas: ./classesApi.ts (RIV-025); re-exported at the top of this file.
@@ -1315,17 +1292,6 @@ export const getExamInsights = async ({ classId = null } = {}) => {
         recommendedActions,
         classOptions,
     };
-};
-
-const parseJsonish = (value) => {
-    if (!value) return null;
-    if (typeof value === 'object') return value;
-
-    try {
-        return JSON.parse(value);
-    } catch {
-        return null;
-    }
 };
 
 const getDeckTags = async (deckIds) => {
@@ -2304,178 +2270,7 @@ export const migrateGuestData = async (guestData) => {
         },
     };
 };
-const loadCurrentUserRow = async () => {
-    const userId = await getAppUserId();
-    const { data, error } = await supabase
-        .from('users')
-        .select(SELF_PROFILE_SELECT)
-        .eq('id', userId)
-        .single();
-    if (error) _sbThrow(error);
-    return data;
-};
-
 // ============ SOCIAL / FRIENDS ============
-
-const normalizeRoleFlags = (row) => {
-    const role = row.role || (row.is_owner ? 'owner' : row.is_admin ? 'admin' : 'user');
-    const isOwner = Boolean(row.is_owner || role === 'owner');
-    const isAdmin = Boolean(row.is_admin || isOwner || role === 'admin');
-
-    return { role, isAdmin, isOwner };
-};
-
-const mapSocialUserRow = (row) => {
-    const { role, isAdmin, isOwner } = normalizeRoleFlags(row);
-
-    return {
-        id: row.id,
-        username: row.username,
-        avatar: row.avatar || null,
-        banner: row.banner || null,
-        bio: row.bio || '',
-        shareCode: row.share_code || null,
-        role,
-        isAdmin,
-        isOwner,
-    };
-};
-
-const mapPublicProfileRow = (row) => {
-    const { role, isAdmin, isOwner } = normalizeRoleFlags(row);
-
-    return {
-        id: row.id,
-        username: row.username,
-        avatar: row.avatar || null,
-        banner: row.banner || null,
-        bio: row.bio || '',
-        shareCode: row.share_code || null,
-        createdAt: row.created_at || null,
-        role,
-        isAdmin,
-        isOwner,
-        deckCount: Number(row.deck_count || 0),
-        friendshipStatus: row.friendship_status || null,
-        friendshipDirection: row.friendship_direction || null,
-    };
-};
-
-const mapFriendRow = (row) => {
-    const { role, isAdmin, isOwner } = normalizeRoleFlags(row);
-
-    return {
-        id: row.id,
-        username: row.username,
-        avatar: row.avatar || null,
-        bio: row.bio || '',
-        status: row.status,
-        role,
-        isAdmin,
-        isOwner,
-        isOutgoing: Boolean(row.is_outgoing),
-        createdAt: row.created_at || null,
-    };
-};
-
-const mapOwnUserRow = (row) => {
-    const { role, isAdmin, isOwner } = normalizeRoleFlags(row);
-    const baseTier = row.subscription_tier || 'free';
-    const hasStripeBilling = Boolean(row.stripe_customer_id || row.stripe_subscription_id);
-    let premiumAccessSource = 'free';
-
-    if (role === 'owner' && !row.simulate_free_tier) {
-        premiumAccessSource = 'owner_included';
-    } else if (role === 'admin' && !row.simulate_free_tier) {
-        premiumAccessSource = 'admin_included';
-    } else if (role === 'friends') {
-        premiumAccessSource = 'friends_included';
-    } else if (baseTier === 'lifetime') {
-        premiumAccessSource = 'lifetime';
-    } else if (baseTier === 'supporter') {
-        // supporter access requires subscription_expires_at > now.
-        // null means not-yet-backfilled — treat as active to avoid false client lockout.
-        const expiresAt = row.subscription_expires_at;
-        const supporterActive = !expiresAt || new Date(expiresAt).getTime() > Date.now();
-        premiumAccessSource = supporterActive ? 'subscription' : 'free';
-    }
-
-    const effectiveTier = premiumAccessSource === 'subscription'
-        ? 'supporter'
-        : premiumAccessSource === 'free'
-            ? 'free'
-            : 'lifetime';
-    const hasManageableSubscription = premiumAccessSource === 'subscription'
-        && (Capacitor.isNativePlatform() || hasStripeBilling);
-
-    const base = {
-        id: row.id,
-        username: row.username,
-        displayName: row.display_name || row.username,
-        email: row.email,
-        shareCode: row.share_code || null,
-        avatar: row.avatar || null,
-        banner: row.banner || null,
-        bio: row.bio || '',
-        streakData: parseJsonish(row.streak_data) || {},
-        petCustomization: parseJsonish(row.pet_customization) || DEFAULT_PET_CUSTOMIZATION,
-        role,
-        isAdmin,
-        isOwner,
-        createdAt: row.created_at || null,
-        twoFAEnabled: Boolean(row.two_fa_enabled),
-        base_subscription_tier: baseTier,
-        subscription_tier: effectiveTier,
-        subscription_expires_at: row.subscription_expires_at || null,
-        stripe_customer_id: row.stripe_customer_id || null,
-        stripe_subscription_id: row.stripe_subscription_id || null,
-        premium_access_source: premiumAccessSource,
-        has_manageable_subscription: hasManageableSubscription,
-        simulate_free_tier: Boolean(row.simulate_free_tier),
-        email_verified: Boolean(row.email_verified),
-    };
-
-    return {
-        ...base,
-        onboardingCompletedAt: row.onboarding_completed_at != null && row.onboarding_completed_at !== ''
-            ? row.onboarding_completed_at
-            : null,
-        onboardingStep: Number(row.onboarding_step) || 0,
-    };
-};
-
-const getSupabaseSelfUserRow = async (verifiedAuthUserId = null) => {
-    let authUserId = verifiedAuthUserId;
-    if (!authUserId) {
-        const { data: { user: authUser } } = await supabase.auth.getUser();
-        authUserId = authUser?.id || null;
-    }
-    if (!authUserId) {
-        const err = new Error('Account setup required');
-        err.code = 'ACCOUNT_SETUP_REQUIRED';
-        err.status = 401;
-        throw err;
-    }
-
-    const { data, error } = await supabase
-        .from('users')
-        .select(SELF_PROFILE_SELECT)
-        .eq('supabase_auth_id', authUserId)
-        .single();
-
-    if (error) {
-        if (error.code === 'PGRST116') {
-            const accountSetupError = new Error('Account setup required');
-            accountSetupError.code = 'ACCOUNT_SETUP_REQUIRED';
-            accountSetupError.status = 401;
-            throw accountSetupError;
-        }
-        _sbThrow(error);
-    }
-
-    return data;
-};
-
 
 // ============ PROFILE / STREAK / PET DATA ============
 
