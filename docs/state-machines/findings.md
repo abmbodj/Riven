@@ -613,17 +613,20 @@ The effect is cosmetic and corrects itself on the next update.
    - Effect: while a long lecture waits for Deepgram, the editor shows the "stalled" state
      and a Retry button after 5 minutes. Retry returns the same job
      (`create-ai-job/index.ts:139-145`).
+   - **Confirmed and fixed (2026-11-30):** NoteEditor reads `callback_deadline_at`.
 2. **Await race in the saving branch.**
    - In `handleEnhancementJobUpdate`, the `saving` branch awaits
      `maybeResolveSavingEnhancementJob` (591-596). Only after that does it call
      `setEnhancing(true)` and `recorder.setProcessingState('processing')` (600-609).
    - Effect: if a `completed` event is handled during that await, these calls run after
      it and leave `enhancing = true` with no active job.
+   - **Confirmed and fixed (2026-11-30):** each handled update is numbered; the saving branch's continuation stops if a newer update was handled during its await.
 3. **Double rating in StudyMode.**
    - `handleRate` (`StudyMode.jsx:272-320`) guards on `isTransitioning`. That flag is only
      set in `queueCardTransition`, after the awaits on `decrementHeart` and `reviewCard`.
    - Effect: a key repeat, or a swipe plus a tap, reviews the same card twice. The FSRS
      state advances twice and `cardsStudied` goes up by 2.
+   - **Confirmed and fixed (2026-11-30):** an in-flight ref guards `handleRate` across its awaits.
 4. **Study session saved only on unmount.**
    - `StudyMode.jsx:220-235` saves the session in an effect cleanup whose deps are
      `[id, incrementStreak]`.
@@ -632,33 +635,43 @@ The effect is cosmetic and corrects itself on the next update.
      session is saved, and later the cumulative session is saved again.
    - Related: streaks are computed on the client and saved as plain values
      (`useStreak.js:104-108`).
+   - **Confirmed and fixed (2026-11-30):** the session is also saved on `pagehide`/hidden, sending only unsaved cards (no double count), and the effect depends on `id` only. Streak computation is unchanged (separate concern).
 5. **Exam attempt duplicated on retry.**
    - `ExamView.jsx:59-87` resets `attemptSaveStartedRef` whenever `createExamAttempt`
      throws, including when the insert committed but the response was lost.
    - Effect: the retry inserts a second attempt, which earns XP a second time.
+   - **Confirmed and fixed (2026-11-30):** the client picks the attempt id once per finished exam; a retried insert that hits the primary key returns the existing row (`authApi.exam-attempt.test.ts`).
 6. **XP silently skipped.**
    - If `exam-complete` fails, `ExamView.jsx:77-81` swallows the error and marks the
      attempt as saved.
    - Effect: nothing ever retries the XP award.
+   - **Confirmed and fixed (2026-11-30):** ExamView retries `exam-complete` (0 s, 1.5 s, 5 s) on network/5xx errors; the XP ledger makes repeats free.
 7. **Checkout fallback ignores the payment status.**
    - When `checkout.sessions.retrieve` fails, `stripeWebhookCore.mjs:124-127` grants
      `metadata.tier || 'supporter'` without checking `payment_status`.
    - Effect: a checkout paid with a delayed payment method can still be unpaid at that
      point.
+   - **Confirmed and fixed (2026-11-30, approved):** an unverifiable session now throws, so the claim is released and Stripe retries; nothing is granted without `payment_status = 'paid'`.
 8. **`subscription-delete-list-error` is acknowledged.**
    - When listing subscriptions fails, `stripeWebhookCore.mjs:225-228` returns normally
      instead of throwing.
    - Effect: the claim is kept, so Stripe does not retry. The user keeps `supporter` until
      reconcile notices the past expiry.
+   - **Confirmed and fixed (2026-11-30, approved):** a failed list now throws, so Stripe retries the deletion.
 9. **An auth restore timeout looks like a logout.**
    - `AuthContext.jsx:47-79` races `restoreSessionUser` against a 10 s timer. On a timeout
      (as opposed to a 401), `user` stays `null` and `loading` becomes false.
    - Effect: on a slow network the app shows the signed-out UI even though the session is
      valid, and the late result is thrown away.
+   - **Confirmed and fixed (2026-11-30, approved):** the timer only stops the spinner; the late result is applied unless the session changed meanwhile (`AuthContext.restore.test.tsx`).
 10. **Lost update on tutor `study_state`.**
     - Two tabs on the same guide each write the whole blob (`GuideView.jsx:483`).
     - Effect: the later write erases the other tab's progress.
+    - **Open, low impact:** since 2026-11-29 XP never reads `study_state`, so only UI
+      progress can be lost, and only with two tabs open on one guide.
 11. **The callback writes `transcript_ready` unconditionally.**
     - `deepgram-transcription-callback/index.ts:156-160` updates
       `recording_sessions.state` before the job's compare-and-set.
     - Effect: the write happens whatever state the session is in.
+    - **Fixed (2026-11-30)** by the `guard_recording_session_state` trigger: a callback
+      landing on a completed session keeps `complete`.

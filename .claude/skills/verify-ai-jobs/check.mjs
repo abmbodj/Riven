@@ -68,7 +68,13 @@ const NOTE_STEPS = {
         if (snap.status !== 'queued') return [null, 'skip: already_claimed'];
         if (snap.nextAt != null && snap.nextAt > s.now) return [null, 'skip: retry_not_due'];
         // claim CAS: WHERE status='queued' AND updated_at=<read>; stamps result_payload.claim_id
-        if (s.db.status !== 'queued' || s.db.rev !== snap.rev) return [null, 'claim_lost (CAS failed)'];
+        if (s.db.status !== 'queued') return [null, 'claim_lost (CAS failed)'];
+        if (s.db.rev !== snap.rev) { // row changed but still queued: re-read and retry (3 attempts)
+            w.local.claimTries = (w.local.claimTries || 1) + 1;
+            if (w.local.claimTries > 3) return [null, 'claim_lost (CAS failed 3 times)'];
+            w.local.snap = { status: s.db.status, nextAt: s.db.nextAt, rev: s.db.rev };
+            return ['CLAIM', 'claim CAS missed (row changed): re-read, retry'];
+        }
         s.db.status = 'running'; s.db.nextAt = null; s.db.owner = w.id; s.db.lastWrite = s.now; s.db.rev++;
         Object.assign(w.local, { stage: s.db.stage, deadline: s.db.deadline, hb: s.db.hb, tokenGen: s.db.tokenGen, attempts: s.db.attempts, retryUntil: s.db.retryUntil });
         return [s.kind === 'note_enhancement' ? 'ACCEPT' : 'DRAFT', 'claim: UPDATE status=running WHERE status=queued -> won'];

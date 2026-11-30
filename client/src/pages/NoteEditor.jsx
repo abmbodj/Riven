@@ -173,6 +173,9 @@ export default function NoteEditor() {
     const completionRailTimerRef = useRef(null);
     const enhancementContentAppliedRef = useRef(false);
     const handledJobStatesRef = useRef(new Set());
+    // Bumped on every handled job update; an update that awaited (saving branch) checks it so
+    // its late continuation cannot undo a newer update, e.g. re-set enhancing after completed.
+    const enhancementUpdateSeqRef = useRef(0);
     const completionRefreshAttemptedRef = useRef(new Set());
     const enhancementMetricsRef = useRef({
         clickAt: null,
@@ -565,6 +568,7 @@ export default function NoteEditor() {
         if (job?.id && locallyResolvedEnhancementJobsRef.current.has(job.id)) {
             return;
         }
+        const updateSeq = ++enhancementUpdateSeqRef.current;
 
         setActiveEnhancementJob(job || null);
         const previewDoc = getJobPreviewDoc(job);
@@ -595,6 +599,11 @@ export default function NoteEditor() {
                     allowNoteRead: Boolean(job?.result_payload?.note_persisted),
                 });
                 if (resolvedWhileSaving) {
+                    return;
+                }
+                // A newer update (or a local resolve) was handled during the await.
+                if (updateSeq !== enhancementUpdateSeqRef.current
+                    || (job?.id && locallyResolvedEnhancementJobsRef.current.has(job.id))) {
                     return;
                 }
             }

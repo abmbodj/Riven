@@ -217,22 +217,46 @@ export default function StudyMode() {
         spacedRepetitionMode,
     ]);
 
-    // Save session when leaving (using ref to avoid stale closure)
+    // Save the session when leaving, and also when the page is hidden or unloaded: closing the
+    // tab or killing the app never runs the unmount cleanup. Each save sends only what was not
+    // saved yet, so backgrounding mid-session and finishing later never counts a card twice.
+    // incrementStreak is read through a ref so a new identity does not re-run this effect
+    // (which used to save a partial session and then the cumulative one again).
+    const incrementStreakRef = useRef(incrementStreak);
+    useEffect(() => { incrementStreakRef.current = incrementStreak; }, [incrementStreak]);
     useEffect(() => {
         const currentId = id;
-        return () => {
+        const saved = { studied: 0, correct: 0, duration: 0, streak: false };
+        const flush = () => {
             const { cardsStudied, cardsCorrect, activeDurationSeconds } = sessionDataRef.current;
-            if (cardsStudied > 0) {
-                const duration = getCurrentSessionDurationSeconds(
-                    activeDurationSeconds,
-                    activeSegmentStartedAtRef.current,
-                );
-                api.saveStudySession(currentId, cardsStudied, cardsCorrect, duration, 'study').catch(() => { });
-                // Increment streak when completing a study session
-                incrementStreak();
+            const studied = cardsStudied - saved.studied;
+            if (studied <= 0) return;
+            const duration = getCurrentSessionDurationSeconds(
+                activeDurationSeconds,
+                activeSegmentStartedAtRef.current,
+            );
+            api.saveStudySession(
+                currentId,
+                studied,
+                Math.max(0, cardsCorrect - saved.correct),
+                Math.max(0, duration - saved.duration),
+                'study',
+            ).catch(() => { });
+            Object.assign(saved, { studied: cardsStudied, correct: cardsCorrect, duration });
+            if (!saved.streak) {
+                saved.streak = true;
+                incrementStreakRef.current(); // once per session
             }
         };
-    }, [id, incrementStreak]);
+        const onHidden = () => { if (document.visibilityState === 'hidden') flush(); };
+        document.addEventListener('visibilitychange', onHidden);
+        window.addEventListener('pagehide', flush);
+        return () => {
+            document.removeEventListener('visibilitychange', onHidden);
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+    }, [id]);
 
     const clearPersistedSession = useCallback(() => {
         if (typeof window !== 'undefined') {

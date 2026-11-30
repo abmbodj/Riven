@@ -44,20 +44,28 @@ export function AuthProvider({ children }) {
                 return;
             }
 
+            // A slow restore used to lose a 10 s race and show the signed-out screen with a
+            // valid session. Now the timer only stops the spinner; the real result is still
+            // applied when it arrives, unless the session changed meanwhile (the student
+            // signed in or out by hand), so a late answer never overrides a newer one.
+            const tokenAtStart = authApi.getToken();
+            let timedOut = false;
+            const spinnerTimer = setTimeout(() => {
+                timedOut = true;
+                setLoading(false);
+            }, 10000);
+            const stillCurrent = () => !timedOut || authApi.getToken() === tokenAtStart;
+
             try {
-                const timeoutPromise = new Promise((_, reject) =>
-                    setTimeout(() => reject(new Error('Auth initialization timed out')), 10000)
-                );
-                const userData = await Promise.race([
-                    authApi.restoreSessionUser(),
-                    timeoutPromise,
-                ]);
+                const userData = await authApi.restoreSessionUser();
+                if (!stillCurrent()) return;
                 if (userData?.require2FA) {
                     setPendingTwoFactor(userData);
                     setUser(null);
                 } else if (userData && userData.id) {
                     setPendingTwoFactor(null);
                     const next = await authApi.hydrateUserIfOnboardingMissing(userData);
+                    if (!stillCurrent()) return;
                     setUser(next);
                 } else {
                     setPendingTwoFactor(null);
@@ -65,6 +73,7 @@ export function AuthProvider({ children }) {
                 }
             } catch (err) {
                 console.warn('[AuthContext] Session check failed:', err);
+                if (!stillCurrent()) return;
                 if (
                     err.code === authApi.AUTH_SESSION_EXPIRED_CODE
                     || err.status === 401
@@ -76,6 +85,7 @@ export function AuthProvider({ children }) {
                     setUser(null);
                 }
             } finally {
+                clearTimeout(spinnerTimer);
                 setLoading(false);
             }
         };

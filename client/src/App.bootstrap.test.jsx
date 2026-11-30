@@ -51,6 +51,7 @@ vi.mock('./api/authApi', () => ({
     AUTH_SESSION_EXPIRED_EVENT: 'riven-auth-session-expired',
     restoreSessionUser: restoreSessionUserMock,
     hydrateUserIfOnboardingMissing: vi.fn(async (user) => user),
+    getToken: vi.fn(() => null),
     setToken: vi.fn(),
     logout: vi.fn().mockResolvedValue(undefined),
 }));

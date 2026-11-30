@@ -240,4 +240,34 @@ describe('StudyMode', () => {
 
     expect(api.saveStudySession).toHaveBeenCalledWith('42', 3, 2, 150, 'study');
   });
+
+  it('saves on pagehide (tab closed) and never counts those cards again on unmount', async () => {
+    vi.setSystemTime(new Date('2026-03-10T10:00:00.000Z'));
+    window.localStorage.setItem('riven-study-session:42', JSON.stringify({
+      currentIndex: 1,
+      isShuffled: false,
+      spacedRepetitionMode: true,
+      cardsStudied: 3,
+      cardsCorrect: 2,
+      activeDurationSeconds: 120,
+      startedAt: new Date('2026-03-10T09:00:00.000Z').getTime(),
+      cardOrder: ['1', '2'],
+    }));
+    const view = render(
+      <MemoryRouter initialEntries={['/study/42']}>
+        <Routes>
+          <Route path="/study/:id" element={<StudyMode />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { vi.advanceTimersByTime(30000); await Promise.resolve(); });
+
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    expect(api.saveStudySession).toHaveBeenCalledTimes(1);
+    expect(api.saveStudySession).toHaveBeenCalledWith('42', 3, 2, 150, 'study');
+
+    await act(async () => { view.unmount(); await Promise.resolve(); });
+    expect(api.saveStudySession).toHaveBeenCalledTimes(1);
+  });
 });

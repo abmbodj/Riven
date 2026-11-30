@@ -81,23 +81,40 @@ serve(async (request) => {
       return jsonResponse({ ok: true, skipped: true, reason: 'retry_not_due' }, { status: 200 }, request);
     }
 
-    const { data: claimedJob, error: claimError } = await admin
-      .from('ai_jobs')
-      .update({
-        status: 'running',
-        started_at: job.started_at || new Date().toISOString(),
-        next_attempt_at: null,
-        // Ownership stamp checked by every later write of this worker (createJobReporter).
-        result_payload: { ...(job.result_payload || {}), claim_id: crypto.randomUUID() },
-      })
-      .eq('id', job.id)
-      .eq('status', 'queued')
-      // Nothing may have changed since our read: the callback may have stored a transcript
-      // in result_payload, which this write would otherwise overwrite with the stale copy.
-      .eq('updated_at', job.updated_at)
-      .select('*')
-      .maybeSingle();
-    if (claimError) throw claimError;
+    // Claim: CAS on status='queued' AND updated_at=<our read>, so the stale copy of
+    // result_payload we write back cannot overwrite something stored meanwhile (e.g. a
+    // transcript from the Deepgram callback). If the row changed but is still queued, re-read
+    // and try again instead of giving up, or the job would wait for the cron.
+    let claimedJob: typeof job | null = null;
+    for (let attempt = 0; attempt < 3 && !claimedJob; attempt += 1) {
+      if (attempt > 0) {
+        const { data: fresh, error: reloadError } = await admin.from('ai_jobs').select('*').eq('id', job.id).maybeSingle();
+        if (reloadError) throw reloadError;
+        if (!fresh || fresh.status !== 'queued') {
+          return jsonResponse({ ok: true, skipped: true, reason: 'claim_lost' }, { status: 200 }, request);
+        }
+        if (fresh.next_attempt_at && new Date(fresh.next_attempt_at).getTime() > Date.now()) {
+          return jsonResponse({ ok: true, skipped: true, reason: 'retry_not_due' }, { status: 200 }, request);
+        }
+        job = fresh;
+      }
+      const { data, error: claimError } = await admin
+        .from('ai_jobs')
+        .update({
+          status: 'running',
+          started_at: job.started_at || new Date().toISOString(),
+          next_attempt_at: null,
+          // Ownership stamp checked by every later write of this worker (createJobReporter).
+          result_payload: { ...(job.result_payload || {}), claim_id: crypto.randomUUID() },
+        })
+        .eq('id', job.id)
+        .eq('status', 'queued')
+        .eq('updated_at', job.updated_at)
+        .select('*')
+        .maybeSingle();
+      if (claimError) throw claimError;
+      claimedJob = data;
+    }
     if (!claimedJob) {
       return jsonResponse({ ok: true, skipped: true, reason: 'claim_lost' }, { status: 200 }, request);
     }
