@@ -188,7 +188,7 @@ describe('authApi guest data migration via Supabase', () => {
       user_id: 42,
       name: 'History',
       color: '#ff0000',
-      is_preset: false,
+      is_preset: 0,
       created_at: '2026-01-02T00:00:00.000Z',
     });
     expect(firstDeckInsert.insert).toHaveBeenCalledWith({

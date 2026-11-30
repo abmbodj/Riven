@@ -81,7 +81,7 @@ describe('authApi PostgREST inserts', () => {
       user_id: 42,
       name: 'Exam',
       color: '#222222',
-      is_preset: false,
+      is_preset: 0,
     });
   });
 

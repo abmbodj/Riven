@@ -846,7 +846,7 @@ export const createTag = async (name, color) => {
     const userId = await getAppUserId();
     const { data, error } = await supabase
         .from('tags')
-        .insert({ user_id: userId, name, color, is_preset: false })
+        .insert({ user_id: userId, name, color, is_preset: 0 }) // integer column: false was rejected (22P02)
         .select()
         .single();
     if (error) {
@@ -3597,7 +3597,7 @@ export const migrateGuestData = async (guestData) => {
                     user_id: userId,
                     name: tag.name,
                     color: tag.color,
-                    is_preset: false,
+                    is_preset: 0, // integer column: false was rejected (22P02)
                     created_at: tag.created_at || new Date().toISOString(),
                 })
                 .select()
