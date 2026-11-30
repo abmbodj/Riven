@@ -7,6 +7,7 @@ import type { Session } from '@supabase/supabase-js';
 import { supabase } from '../../lib/supabaseClient';
 import { forEachAuthStorage, getRivenTokenStorage, setAuthPersistenceMode } from '../../lib/authPersistence';
 import { isJwtExpired, isSupabaseAccessToken } from '../authApiHelpers.js';
+import { readString } from './json';
 
 type JsonObject = Record<string, unknown>;
 
@@ -263,7 +264,7 @@ const primeCsrfToken = async (): Promise<string> => {
 export type AuthFetchOptions = Omit<RequestInit, 'headers'> & { headers?: Record<string, string> };
 
 // Fetch wrapper with dual auth (Cookie + Header)
-export const authFetch = async (endpoint: string, options: AuthFetchOptions = {}): Promise<JsonObject> => {
+export const authFetch = async (endpoint: string, options: AuthFetchOptions = {}): Promise<unknown> => {
   const method = (options.method || 'GET').toUpperCase();
   const requiresCsrf = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
 
@@ -354,8 +355,8 @@ export const hydrateSupabaseSessionFromBridge = async (): Promise<BridgedSession
 
   const bridgeData = await authFetch('/auth/supabase-token', { method: 'POST' });
   // The bridge returns strings or nothing; non-strings are treated as missing.
-  const accessToken = typeof bridgeData?.access_token === 'string' && bridgeData.access_token ? bridgeData.access_token : null;
-  const refreshToken = typeof bridgeData?.refresh_token === 'string' && bridgeData.refresh_token ? bridgeData.refresh_token : null;
+  const accessToken = readString(bridgeData, 'access_token');
+  const refreshToken = readString(bridgeData, 'refresh_token');
 
   if (!accessToken) {
     return null;
@@ -527,7 +528,7 @@ export type EdgeFetchOptions = {
 export const fetchEdgeFunctionWithQuery = async (
   functionName: string,
   { method = 'GET', body, query, skipForceReauth = false }: EdgeFetchOptions = {},
-): Promise<JsonObject> => {
+): Promise<unknown> => {
   const supabaseUrl = getSupabaseUrl();
   const anonKey = getSupabaseAnonKey();
   const accessToken = await resolveEdgeFunctionToken(supabaseUrl, { skipForceReauth });
@@ -612,6 +613,6 @@ export const fetchEdgeFunctionWithQuery = async (
 export const edgeFunctionFetch = async (
   functionName: string,
   { method = 'POST', body, query, skipForceReauth = false }: EdgeFetchOptions = {},
-): Promise<JsonObject> => {
+): Promise<unknown> => {
   return fetchEdgeFunctionWithQuery(functionName, { method, body, query, skipForceReauth });
 };

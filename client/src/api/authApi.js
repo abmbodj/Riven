@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { supabase } from '../lib/supabaseClient';
 import { throwPostgrestError as _sbThrow } from './core/postgrestError';
 import { safeFetchArray, safeFetchObject } from './core/safeFetch';
+import { getAppUserId, registerCurrentUserLoader } from './core/appUser';
 import {
     applyAuthPersistenceOption,
     authFetch,
@@ -21,7 +22,6 @@ import {
     isGoogleOAuthSession,
     isLegacyAuthBridgeEnabled,
     isLegacyTokenHash,
-    readCachedAppUserId,
     resolveEdgeFunctionToken,
     rememberAppUserId,
     setToken,
@@ -40,6 +40,8 @@ export {
 // Domain modules split out of this file (RIV-025). Re-exported so existing imports
 // and vi.mock spreads of authApi keep working.
 export * from './moderationApi';
+export * from './adminApi';
+export * from './notificationsApi';
 import { getSafeStorage } from '../lib/authPersistence';
 import {
     DEPRECATED_DEFAULT_THEME_NAMES,
@@ -63,7 +65,6 @@ import {
     DEFAULT_PUSH_PREFERENCES,
     isJwtExpired,
     isSupabaseAccessToken,
-    normalizePushPreferences,
 } from './authApiHelpers.js';
 
 const WEEKLY_SUMMARY_STORAGE_PREFIX = 'riven:weekly-summary';
@@ -502,6 +503,9 @@ export const getMe = async () => {
     return mergeUserWithMfaState(user, mfaState);
 };
 
+// core/appUser resolves uncached app user ids through the full profile fetch.
+registerCurrentUserLoader(getMe);
+
 /** When auth payloads omit onboarding fields (e.g. older edge responses), refetch profile so the gate stays accurate. */
 export const hydrateUserIfOnboardingMissing = async (user) => {
     if (!user?.id || user.onboardingCompletedAt !== undefined) return user;
@@ -716,26 +720,6 @@ const isValidProfileUsername = (username) => (
     && username.length <= 30
     && /^[a-zA-Z0-9_]+$/.test(username)
 );
-
-const getAppUserId = async () => {
-    const token = getToken();
-    if (!token) {
-        throw new Error('Must be logged in to write data');
-    }
-
-    const cachedAppUserId = readCachedAppUserId(token);
-    if (cachedAppUserId) {
-        return cachedAppUserId;
-    }
-
-    const user = await getMe();
-    if (!user?.id) {
-        throw new Error('Failed to resolve the current user for Supabase writes');
-    }
-
-    rememberAppUserId(token, user.id);
-    return user.id;
-};
 
 const normalizeWeeklySummaryTimeZone = (timeZone) => {
     const normalized = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : 'UTC';
@@ -5122,359 +5106,10 @@ export const subscribeToGroupTypingPresence = (groupId, currentUserId, handlers 
 };
 
 // ============ ADMIN ENDPOINTS ============
+// Moved to ./adminApi.ts (RIV-025); re-exported at the top of this file.
 
-const callLegacyAdminEndpoint = ({ method = 'GET', action, body = {} }) => {
-    const routes = {
-        users: ['/admin/users', 'GET'],
-        'user-update': [`/admin/users/${body.userId}`, 'PUT'],
-        'user-delete': [`/admin/users/${body.userId}`, 'DELETE'],
-        stats: ['/admin/stats', 'GET'],
-        'user-role': [`/admin/users/${body.userId}/role`, 'PUT'],
-        reports: ['/admin/reports', 'GET'],
-        'report-resolve': [`/admin/reports/${body.reportId}/resolve`, 'POST'],
-        'report-close': [`/admin/reports/${body.reportId}/close`, 'POST'],
-        'user-ban': [`/admin/users/${body.userId}/ban`, 'POST'],
-        messages: ['/admin/messages', 'GET'],
-        'message-create': ['/admin/messages', 'POST'],
-        'message-update': [`/admin/messages/${body.messageId}`, 'PUT'],
-        'message-delete': [`/admin/messages/${body.messageId}`, 'DELETE'],
-    };
-    const [path, legacyMethod = method] = routes[action] || [];
-    if (!path) {
-        const error = new Error(`No legacy admin route for ${action}`);
-        error.status = 404;
-        throw error;
-    }
-
-    const requestBody = { ...body };
-    delete requestBody.userId;
-    delete requestBody.reportId;
-    delete requestBody.messageId;
-
-    return authFetch(path, {
-        method: legacyMethod,
-        ...(legacyMethod !== 'GET' && legacyMethod !== 'DELETE' && Object.keys(requestBody).length > 0
-            ? { body: JSON.stringify(requestBody) }
-            : {}),
-    });
-};
-
-const callAdminEndpoint = async ({ method = 'GET', action, query, body }) => {
-    const request = { method, action, query, body };
-    const token = getToken();
-    if (token && !isSupabaseAccessToken(token)) {
-        return callLegacyAdminEndpoint(request);
-    }
-
-    try {
-        return await edgeFunctionFetch('admin-actions', {
-            method,
-            query: method === 'GET' ? { action, ...query } : undefined,
-            body: method === 'GET' ? undefined : { action, ...body },
-        });
-    } catch (error) {
-        if (error?.status !== 404) throw error;
-        return callLegacyAdminEndpoint(request);
-    }
-};
-
-const normalizeAdminReport = (report) => {
-    const reporterUsername = report?.reporter_username || report?.reporter_name || 'Unknown';
-    const reportedUsername = report?.reported_username || report?.reported_name || 'Unknown';
-    const resolverUsername = report?.resolver_username || report?.resolver_name || null;
-
-    return {
-        ...report,
-        reporter_name: report?.reporter_name || reporterUsername,
-        reported_name: report?.reported_name || reportedUsername,
-        resolver_name: report?.resolver_name || resolverUsername,
-        reporter_username: reporterUsername,
-        reported_username: reportedUsername,
-        resolver_username: resolverUsername,
-    };
-};
-
-export const adminGetAllUsers = () => safeFetchArray(callAdminEndpoint({
-    method: 'GET',
-    action: 'users',
-}));
-export const adminUpdateUser = (userId, updates) => callAdminEndpoint({
-    method: 'PUT',
-    action: 'user-update',
-    body: { userId, ...updates },
-});
-export const adminDeleteUser = (userId) => callAdminEndpoint({
-    method: 'DELETE',
-    action: 'user-delete',
-    body: { userId },
-});
-export const adminGetStats = () => safeFetchObject(callAdminEndpoint({
-    method: 'GET',
-    action: 'stats',
-}));
-export const adminUpdateUserRole = (userId, role) => callAdminEndpoint({
-    method: 'PUT',
-    action: 'user-role',
-    body: { userId, role },
-});
-
-// Admin moderation functions
-export const adminGetReports = async () => safeFetchArray((async () => {
-    const reports = await callAdminEndpoint({
-        method: 'GET',
-        action: 'reports',
-    });
-    return Array.isArray(reports) ? reports.map(normalizeAdminReport) : [];
-})());
-export const adminResolveReport = (reportId) => callAdminEndpoint({
-    method: 'POST',
-    action: 'report-resolve',
-    body: { reportId },
-});
-export const adminCloseReport = (reportId) => callAdminEndpoint({
-    method: 'POST',
-    action: 'report-close',
-    body: { reportId },
-});
-export const adminBanUser = (userId) => callAdminEndpoint({
-    method: 'POST',
-    action: 'user-ban',
-    body: { userId },
-});
-
-// Admin message functions
-export const adminGetMessages = () => safeFetchArray(callAdminEndpoint({
-    method: 'GET',
-    action: 'messages',
-}));
-export const adminCreateMessage = (title, content, type, expiresAt) => callAdminEndpoint({
-    method: 'POST',
-    action: 'message-create',
-    body: { title, content, type, expiresAt },
-});
-export const adminUpdateMessage = (id, updates) => callAdminEndpoint({
-    method: 'PUT',
-    action: 'message-update',
-    body: { messageId: id, ...updates },
-});
-export const adminDeleteMessage = (id) => callAdminEndpoint({
-    method: 'DELETE',
-    action: 'message-delete',
-    body: { messageId: id },
-});
-
-export const adminGetFeedback = async () => {
-    const data = await callAdminEndpoint({
-        method: 'GET',
-        action: 'feedback',
-    });
-    if (!Array.isArray(data)) {
-        throw new Error('Unexpected admin feedback payload');
-    }
-    return data;
-};
-export const adminToggleFeedbackFavorite = (feedbackId, isFavorited) => callAdminEndpoint({
-    method: 'PUT',
-    action: 'feedback-favorite',
-    body: { feedbackId, isFavorited },
-});
-export const adminDeleteFeedback = (feedbackId) => callAdminEndpoint({
-    method: 'DELETE',
-    action: 'feedback-delete',
-    body: { feedbackId },
-});
-export const adminThankFeedback = (feedbackId) => callAdminEndpoint({
-    method: 'POST',
-    action: 'feedback-thank',
-    body: { feedbackId },
-});
-
-export const submitFeedback = async (content) => {
-    const userId = await getAppUserId();
-    const { data, error } = await supabase
-        .from('feedback_submissions')
-        .insert({
-            user_id: userId,
-            content,
-        })
-        .select('id, user_id, content, is_favorited, considering_notified_at, considering_notified_by, created_at')
-        .single();
-
-    if (error) _sbThrow(error);
-
-    return {
-        id: Number(data.id),
-        userId: Number(data.user_id),
-        content: String(data.content ?? ''),
-        isFavorited: Boolean(data.is_favorited),
-        consideringNotifiedAt: data.considering_notified_at ?? null,
-        consideringNotifiedBy: data.considering_notified_by ?? null,
-        createdAt: data.created_at ?? null,
-    };
-};
-
-// User-facing message functions
-export const getActiveMessages = async () => safeFetchArray((async () => {
-    const userId = await getAppUserId();
-    const now = new Date().toISOString();
-
-    const [
-        { data: messages, error: messagesError },
-        { data: dismissed, error: dismissedError },
-    ] = await Promise.all([
-        supabase
-            .from('global_messages')
-            .select('id, title, content, type, created_at, expires_at')
-            .eq('is_active', 1)
-            .order('created_at', { ascending: false }),
-        supabase
-            .from('user_dismissed_messages')
-            .select('message_id')
-            .eq('user_id', userId),
-    ]);
-
-    if (messagesError) _sbThrow(messagesError);
-    if (dismissedError) _sbThrow(dismissedError);
-
-    const dismissedIds = new Set((dismissed || []).map((row) => row.message_id));
-
-    return (messages || [])
-        .filter((message) => !message.expires_at || message.expires_at > now)
-        .filter((message) => !dismissedIds.has(message.id))
-        .map((message) => ({
-            id: message.id,
-            title: message.title,
-            content: message.content,
-            type: message.type,
-            createdAt: message.created_at,
-        }));
-})());
-
-export const dismissMessage = async (id) => {
-    const userId = await getAppUserId();
-    const { error } = await supabase
-        .from('user_dismissed_messages')
-        .insert({
-            user_id: userId,
-            message_id: Number(id),
-        });
-
-    if (error && error.code !== '23505') _sbThrow(error);
-    return { message: 'Message dismissed' };
-};
-
-export const getUserNotifications = async (currentUserOverride = null) => safeFetchArray((async () => {
-    const userId = currentUserOverride?.id || await getAppUserId();
-    const { data, error } = await supabase
-        .from('user_notifications')
-        .select('id, user_id, kind, title, content, metadata, created_at, dismissed_at')
-        .eq('user_id', userId)
-        .is('dismissed_at', null)
-        .order('created_at', { ascending: false });
-
-    if (error) _sbThrow(error);
-
-    return (data || []).map((notification) => ({
-        id: Number(notification.id),
-        userId: Number(notification.user_id),
-        kind: String(notification.kind ?? 'info'),
-        title: String(notification.title ?? ''),
-        content: String(notification.content ?? ''),
-        metadata: notification.metadata && typeof notification.metadata === 'object' ? notification.metadata : {},
-        createdAt: notification.created_at ?? null,
-        dismissedAt: notification.dismissed_at ?? null,
-    }));
-})());
-
-export const dismissUserNotification = async (id, currentUserOverride = null) => {
-    const userId = currentUserOverride?.id || await getAppUserId();
-    const { error } = await supabase
-        .from('user_notifications')
-        .update({
-            dismissed_at: new Date().toISOString(),
-        })
-        .eq('id', Number(id))
-        .eq('user_id', userId)
-        .is('dismissed_at', null);
-
-    if (error) _sbThrow(error);
-    return { message: 'Notification dismissed' };
-};
-
-export const getPushPreferences = async () => {
-    const userId = await getAppUserId();
-    const { data, error } = await supabase
-        .from('user_push_preferences')
-        .select('messages_enabled, streak_enabled, reengagement_enabled')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-    if (error && error.code !== 'PGRST116') _sbThrow(error);
-    return normalizePushPreferences(data);
-};
-
-export const updatePushPreferences = async (preferences) => {
-    const userId = await getAppUserId();
-    const normalized = normalizePushPreferences(preferences);
-    const { data, error } = await supabase
-        .from('user_push_preferences')
-        .upsert({
-            user_id: userId,
-            messages_enabled: normalized.messagesEnabled,
-            streak_enabled: normalized.streakEnabled,
-            reengagement_enabled: normalized.reengagementEnabled,
-        }, {
-            onConflict: 'user_id',
-        })
-        .select('messages_enabled, streak_enabled, reengagement_enabled')
-        .single();
-
-    if (error) _sbThrow(error);
-    return normalizePushPreferences(data);
-};
-
-export const upsertPushDevice = async ({
-    installationId,
-    platform = 'ios',
-    pushToken,
-}) => {
-    const normalizedInstallationId = String(installationId || '').trim();
-    const normalizedPlatform = String(platform || '').trim().toLowerCase() || 'ios';
-    const normalizedPushToken = String(pushToken || '').trim();
-
-    if (!normalizedInstallationId) {
-        throw new Error('installationId is required');
-    }
-
-    if (!normalizedPushToken) {
-        throw new Error('pushToken is required');
-    }
-
-    // Parameter names must match the SQL function (p_*); the old *_param names never
-    // matched, so no device was ever registered (none in production on 2026-11-30).
-    const { error } = await supabase.rpc('upsert_user_push_device', {
-        p_installation_id: normalizedInstallationId,
-        p_platform: normalizedPlatform,
-        p_push_token: normalizedPushToken,
-    });
-
-    if (error) _sbThrow(error);
-    return { message: 'Push device registered' };
-};
-
-export const deactivatePushDevice = async (installationId) => {
-    const normalizedInstallationId = String(installationId || '').trim();
-    if (!normalizedInstallationId) {
-        return { message: 'No push installation to deactivate' };
-    }
-
-    const { error } = await supabase.rpc('deactivate_user_push_device', {
-        p_installation_id: normalizedInstallationId,
-    });
-
-    if (error) _sbThrow(error);
-    return { message: 'Push device deactivated' };
-};
+// Feedback, announcements, notifications and push settings: moved to ./notificationsApi.ts
+// (RIV-025); re-exported at the top of this file.
 
 // ============ 2FA ENDPOINTS ============
 
