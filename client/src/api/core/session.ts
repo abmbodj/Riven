@@ -346,7 +346,12 @@ export const canAttemptSupabaseSessionBridge = (): boolean => (
   && (Boolean(getToken()) || hasLegacyAuthCookie())
 );
 
-type BridgedSession = { access_token: string; refresh_token: string | null };
+export type BridgedSession = { access_token: string; refresh_token: string | null };
+/** A full Supabase session, or the minimal one the legacy bridge returns. */
+export type SessionLike = Pick<Session, 'access_token'> & {
+  user?: Pick<Session['user'], 'app_metadata' | 'identities'>;
+  provider_token?: string | null;
+};
 
 export const hydrateSupabaseSessionFromBridge = async (): Promise<BridgedSession | null> => {
   if (!canAttemptSupabaseSessionBridge()) {
@@ -389,15 +394,15 @@ export const getActiveSupabaseSession = async (): Promise<Session | null> => {
   return session?.access_token ? session : null;
 };
 
-const getSessionProvider = (session: Session | null | undefined): string | null => (
+const getSessionProvider = (session: SessionLike | null | undefined): string | null => (
   session?.user?.app_metadata?.provider
   || session?.user?.identities?.[0]?.provider
   || null
 );
 
-export const isGoogleOAuthSession = (session: Session | null | undefined): boolean => getSessionProvider(session) === 'google';
+export const isGoogleOAuthSession = (session: SessionLike | null | undefined): boolean => getSessionProvider(session) === 'google';
 
-export const cacheGoogleOAuthBridgeTokenFromSession = (session: Session | null | undefined): string | null => {
+export const cacheGoogleOAuthBridgeTokenFromSession = (session: SessionLike | null | undefined): string | null => {
   if (!isGoogleOAuthSession(session)) {
     return null;
   }
