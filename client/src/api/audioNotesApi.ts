@@ -117,6 +117,8 @@ export const updateRecordingSession = async (sessionId: string, updates: Recordi
   return data;
 };
 
+// 'failed' is left out on purpose: only the server marks a session failed (after stop, when
+// transcription or enhancement fails), and a late recorder update must not revive it.
 const LIVE_RECORDING_STATES = ['preflight', 'recording', 'paused', 'reconnecting'];
 
 /**
@@ -137,17 +139,29 @@ export const updateLiveRecordingSession = async (sessionId: string, updates: Rec
   return data;
 };
 
+/**
+ * Stops the session. sourceConfig, when given, is written in the same request as 'stopped',
+ * so no live update can land between the final source config and the stop.
+ */
 export const finalizeRecordingSession = (sessionId: string, {
   durationMs,
   chunkCount,
   uploadedCount,
+  sourceConfig,
   stoppedAt = new Date().toISOString(),
-}: { durationMs?: number; chunkCount?: number; uploadedCount?: number; stoppedAt?: string } = {}) => updateRecordingSession(sessionId, {
+}: {
+  durationMs?: number;
+  chunkCount?: number;
+  uploadedCount?: number;
+  sourceConfig?: RecordingSessionUpdates['sourceConfig'];
+  stoppedAt?: string;
+} = {}) => updateRecordingSession(sessionId, {
   state: 'stopped',
   stoppedAt,
   durationMs,
   manifestChunkCount: chunkCount,
   manifestUploadedCount: uploadedCount,
+  ...(sourceConfig !== undefined ? { sourceConfig } : {}),
 });
 
 // ---------- chunks ----------

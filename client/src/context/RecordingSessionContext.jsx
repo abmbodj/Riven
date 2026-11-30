@@ -439,8 +439,8 @@ export function RecordingSessionProvider({ children, services = null }) {
         clearTimeout(drainTimer);
         remoteUpdateEpochRef.current += 1;
         remoteUpdateChainRef.current = Promise.resolve();
-        await serviceRef.current.apiClient.updateRecordingSession(remoteSession.id, { sourceConfig });
         await serviceRef.current.apiClient.finalizeRecordingSession(remoteSession.id, {
+            sourceConfig,
             durationMs: durationRef.current * 1000,
             chunkCount: chunkSequenceRef.current,
             uploadedCount: Number.isInteger(verifiedCount) ? verifiedCount : uploadedChunkCountRef.current,

@@ -405,7 +405,12 @@ describe('RecordingSessionProvider', () => {
     await waitFor(() => expect(transcriptionState.client.finalizeAndClose).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(recordingApiMock.finalizeRecordingSession).toHaveBeenCalledWith(
       'server-session-1',
-      expect.objectContaining({ chunkCount: 1, uploadedCount: 1 }),
+      expect.objectContaining({
+        chunkCount: 1,
+        uploadedCount: 1,
+        // Final live-transcription health goes out with the stop itself, not before it.
+        sourceConfig: expect.objectContaining({ live_transcription: expect.objectContaining({ finalized_at: expect.any(String) }) }),
+      }),
     ));
     expect(screen.getByTestId('note-state')).toHaveTextContent('stopped');
   });
