@@ -17,7 +17,11 @@ generation (notes / file / YouTube), or sharing.
   The client fires `x-warmup` pings to generate-deck/guide/exam on the create pages.
 - Grading writes FSRS fields on `cards` (`ts-fsrs`, client side). Leaving study mode
   through the app (unmount) writes `study_sessions` and stamps `decks.last_studied`;
-  `hearts` is called while studying.
+  `hearts` is called while studying. Hiding or closing the tab (`visibilitychange` /
+  `pagehide`) also saves. A sitting is one `study_sessions` row: the first save inserts it
+  and later saves update it with the running totals (`updateStudySession`); its id rides in
+  the resume snapshot, so leaving and resuming keeps updating the same row (referrals and
+  deck stats count rows). Restart / Start fresh begin a new sitting.
 
 ## Drive it
 

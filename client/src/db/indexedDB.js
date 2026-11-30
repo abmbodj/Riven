@@ -504,6 +504,23 @@ export async function saveStudySession(deck_id, cards_studied, cards_correct, du
     return { id, ...session };
 }
 
+export async function updateStudySession(id, deck_id, cards_studied, cards_correct, duration_seconds) {
+    const db = await getDB();
+    const existing = await db.get('study_sessions', id);
+    if (!existing || existing.deck_id !== Number(deck_id)) {
+        throw new Error('Study session not found');
+    }
+    const session = { ...existing, cards_studied, cards_correct, duration_seconds };
+    await db.put('study_sessions', session);
+
+    const deck = await db.get('decks', Number(deck_id));
+    if (deck) {
+        await db.put('decks', { ...deck, last_studied: new Date().toISOString() });
+    }
+
+    return session;
+}
+
 export async function getDeckStats(deck_id) {
     const db = await getDB();
     const sessions = await db.getAll('study_sessions');

@@ -568,6 +568,9 @@ export const api = {
     saveStudySession: (deckId, cardsStudied, cardsCorrect, durationSeconds, sessionType) => isLoggedIn()
         ? serverApi.saveStudySession(deckId, cardsStudied, cardsCorrect, durationSeconds, sessionType)
         : db.saveStudySession(deckId, cardsStudied, cardsCorrect, durationSeconds, sessionType),
+    updateStudySession: (sessionId, deckId, cardsStudied, cardsCorrect, durationSeconds) => isLoggedIn()
+        ? serverApi.updateStudySession(sessionId, deckId, cardsStudied, cardsCorrect, durationSeconds)
+        : db.updateStudySession(sessionId, deckId, cardsStudied, cardsCorrect, durationSeconds),
     getDeckStats: (deckId) => isLoggedIn()
         ? serverApi.getDeckStats(deckId)
         : db.getDeckStats(deckId),

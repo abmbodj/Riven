@@ -1,6 +1,7 @@
 // Flashcards: generate a deck from pasted notes with AI, then study it with spaced
 // repetition. Proves generate-deck streams cards into the UI and writes deck + cards,
-// and that grading in study mode writes FSRS updates and a study_sessions row.
+// and that grading in study mode writes FSRS updates and one study_sessions row per sitting
+// (also when the tab is hidden mid-sitting).
 export const meta = {
   feature: 'flashcards',
   covers: 'AI deck from pasted notes (generate-deck, streaming) -> deck view -> study with recall grading',
@@ -50,6 +51,12 @@ export default async function ({ page, step, expect, signIn, sql, fakeCalls }) {
       await expect(page.getByText('Grade recall', { exact: true })).toBeVisible();
       await page.getByRole('button', { name: /^Easy/ }).filter({ visible: true }).first().click();
     });
+    if (i === 2) {
+      await step('hiding the tab mid-sitting saves the cards so far', async () => {
+        await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+        await expect.poll(async () => (await sql('select coalesce(sum(cards_studied), 0)::int as n from public.study_sessions where deck_id = $1', [deckId]))[0].n, { timeout: 15_000 }).toBe(2);
+      });
+    }
   }
 
   await step('session completes; leave through Back to Deck (saves on exit)', async () => {
@@ -59,7 +66,8 @@ export default async function ({ page, step, expect, signIn, sql, fakeCalls }) {
   });
 
   await step('grades and the study session were persisted', async () => {
-    await expect.poll(async () => (await sql('select count(*)::int as n from public.study_sessions where deck_id = $1', [deckId]))[0].n, { timeout: 15_000 }).toBe(1);
+    // One row for the sitting, even though the tab was hidden halfway: the exit save updates it.
+    await expect.poll(async () => (await sql('select count(*)::int as n, coalesce(sum(cards_studied), 0)::int as studied from public.study_sessions where deck_id = $1', [deckId]))[0], { timeout: 15_000 }).toEqual({ n: 1, studied: 5 });
     const graded = await sql("select reps, card_state from public.cards where deck_id = $1 and reps > 0", [deckId]);
     expect(graded.length).toBe(5);
   });

@@ -348,6 +348,25 @@ export const saveStudySession = async (deckId: DeckId, cardsStudied?: number, ca
   return data;
 };
 
+/** Updates a sitting's row with its running totals (StudyMode saves on every tab hide). */
+export const updateStudySession = async (sessionId: number, deckId: DeckId, cardsStudied: number, cardsCorrect: number, durationSeconds: number) => {
+  const numericDeckId = Number(deckId);
+  const { data, error } = await supabase
+    .from('study_sessions')
+    .update({ cards_studied: cardsStudied, cards_correct: cardsCorrect, duration_seconds: durationSeconds })
+    .eq('id', sessionId)
+    .eq('deck_id', numericDeckId)
+    .select()
+    .single();
+  if (error) throwPostgrestError(error);
+
+  const { error: deckError } = await supabase.from('decks').update({ last_studied: new Date().toISOString() }).eq('id', numericDeckId);
+  if (deckError) throwPostgrestError(deckError);
+
+  clearWeeklySummaryCache();
+  return data;
+};
+
 export const getWeeklySummary = async (timeZone?: unknown): Promise<WeeklySummary> => {
   const normalizedTimeZone = normalizeWeeklySummaryTimeZone(timeZone);
   const appUserId = await getAppUserId();
