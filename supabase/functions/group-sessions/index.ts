@@ -159,6 +159,13 @@ serve(async (request) => {
               onConflict: 'session_id,user_id,card_id',
             });
 
+          // guard_cram_response_session_active (20261130100000): the session ended while
+          // this answer was in flight.
+          if (error?.hint === 'session_ended') {
+            const ended = new Error('This cram session has ended') as Error & { status?: number };
+            ended.status = 409;
+            throw ended;
+          }
           if (error) throw error;
         },
       });

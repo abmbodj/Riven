@@ -94,21 +94,6 @@ serve(async (request) => {
       return data;
     };
 
-    const countGroupMembers = async (groupId: string, role?: string) => {
-      let query = admin
-        .from('group_members')
-        .select('user_id', { count: 'exact', head: true })
-        .eq('group_id', groupId);
-
-      if (role) {
-        query = query.eq('role', role);
-      }
-
-      const { count, error } = await query;
-      if (error) throw error;
-      return Number(count ?? 0);
-    };
-
     if (request.method === 'POST' && action === 'group-create') {
       const createParsed = createGroupSchema.safeParse(body);
       if (!createParsed.success) {
@@ -250,27 +235,10 @@ serve(async (request) => {
         actorId: authUser.id,
         joinCode: joinParsed.data.join_code,
         isActorBanned: loadUserBanState,
-        loadGroupByCode: async (joinCode: string) => {
-          const { data, error } = await admin
-            .from('study_groups')
-            .select('id, name')
-            .eq('join_code', joinCode)
-            .maybeSingle();
-
+        joinByCode: async (joinCode: string, userId: number) => {
+          const { data, error } = await admin.rpc('group_join', { p_join_code: joinCode, p_user_id: userId });
           if (error) throw error;
-          return data;
-        },
-        loadMembership: loadGroupMembership,
-        addMember: async (groupId: string, userId: number, role: string) => {
-          const { error } = await admin
-            .from('group_members')
-            .insert({
-              group_id: groupId,
-              user_id: userId,
-              role,
-            });
-
-          if (error) throw error;
+          return Array.isArray(data) ? data[0] : data;
         },
       });
 
@@ -281,25 +249,10 @@ serve(async (request) => {
       const result = await leaveGroupAction({
         actorId: authUser.id,
         groupId: requireId(body.groupId, 'groupId'),
-        loadMembership: loadGroupMembership,
-        countAdmins: async (groupId: string) => countGroupMembers(groupId, 'admin'),
-        countMembers: async (groupId: string) => countGroupMembers(groupId),
-        deleteGroup: async (groupId: string) => {
-          const { error } = await admin
-            .from('study_groups')
-            .delete()
-            .eq('id', groupId);
-
+        leaveGroup: async (groupId: string, userId: number) => {
+          const { data, error } = await admin.rpc('group_leave', { p_group_id: groupId, p_user_id: userId });
           if (error) throw error;
-        },
-        removeMembership: async (groupId: string, userId: number) => {
-          const { error } = await admin
-            .from('group_members')
-            .delete()
-            .eq('group_id', groupId)
-            .eq('user_id', userId);
-
-          if (error) throw error;
+          return Array.isArray(data) ? data[0] : data;
         },
       });
 
@@ -311,16 +264,10 @@ serve(async (request) => {
         actorId: authUser.id,
         groupId: requireId(body.groupId, 'groupId'),
         targetUserId: requirePositiveInt(body.userId, 'userId'),
-        loadMembership: loadGroupMembership,
-        loadTargetMembership: loadGroupMembership,
-        removeMembership: async (groupId: string, userId: number) => {
-          const { error } = await admin
-            .from('group_members')
-            .delete()
-            .eq('group_id', groupId)
-            .eq('user_id', userId);
-
+        removeMember: async (groupId: string, actorId: number, targetId: number) => {
+          const { data, error } = await admin.rpc('group_remove_member', { p_group_id: groupId, p_actor_id: actorId, p_target_id: targetId });
           if (error) throw error;
+          return data as string;
         },
       });
 

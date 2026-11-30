@@ -52,11 +52,11 @@ states. For the replay-scheduler checkers (Stripe, groups), it counts complete s
 | 6 | 20+ min delay, audio transcribed twice | Early Deepgram callback overwritten | model | `J1`, `J2`, `J3` |
 | 7 | Double XP, lost XP | Duplicate exam-complete, read-modify-write of xp_total, crash between mark and credit | model | `X1 \| *-duplicate-*`, `X2`, `X3` — **fixed** (`award_xp` ledger; `verify-xp-awards --legacy` shows the old behavior) |
 | 8 | Recording row says paused/recording after enhancement | Unordered fire-and-forget session updates; writers break the declared table | confirmed (R1 spec) / model (R2 races) | `R1`, `R2` |
-| 9 | Group with members but no admin; sole admin can never leave | Concurrent admin leave/remove; no promote endpoint | confirmed | `G1`, `G5` |
+| 9 | Group with members but no admin; sole admin can never leave | Concurrent admin leave/remove; no promote endpoint | confirmed | `G1`, `G5` — **fixed** (locked `group_leave`/`group_remove_member`; sole admin leaving promotes the oldest member; `group-integrity`) |
 | 10 | Failing job never expires | Reclaim renews `retry_until` and resets `attempt_count` | confirmed | `J4` |
 | 11 | "Notes enhanced" toast shown twice | Re-tracking clears `locallyResolvedEnhancementJobsRef` | model | `U3` — **fixed** with #3 |
-| 12 | "Joined" a deleted group; 500 errors | Join races the last leave; double-tap join | confirmed | `G2`, `G3` |
-| 13 | Answer counted after the cram session ended | Check-then-upsert | confirmed | `G4` |
+| 12 | "Joined" a deleted group; 500 errors | Join races the last leave; double-tap join | confirmed | `G2`, `G3` — **fixed** (locked `group_join`, ON CONFLICT; `group-integrity`) |
+| 13 | Answer counted after the cram session ended | Check-then-upsert | confirmed | `G4` — **fixed** (session-active trigger on `cram_responses`; `group-integrity`) |
 | 14 | Progress briefly jumps back | No version check on job snapshots | model | `U4` |
 
 ---

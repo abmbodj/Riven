@@ -165,13 +165,16 @@ export const deleteGroupAction = async ({
   return { message: 'Group deleted successfully' };
 };
 
+// Join, leave and remove run as one locked SQL function each (migration
+// 20261130100000_atomic_group_membership.sql): the persistence callback decides and writes
+// in one transaction and returns an outcome, which these actions map to the API's answers.
+// That closes the races verify-groups found (findings #9, #12).
+
 export const joinGroupAction = async ({
   actorId,
   joinCode,
   isActorBanned,
-  loadGroupByCode,
-  loadMembership,
-  addMember,
+  joinByCode,
 }) => {
   const formattedCode = requireNonEmptyString(joinCode, 'Join code is required').toUpperCase();
 
@@ -179,80 +182,53 @@ export const joinGroupAction = async ({
     throw createHttpError('Your account has been restricted from joining study groups.', 403);
   }
 
-  const group = await loadGroupByCode(formattedCode);
-  if (!group) {
+  const result = await joinByCode(formattedCode, actorId);
+  const group = result?.group_id ? { id: result.group_id, name: result.group_name } : null;
+  if (result?.outcome === 'invalid_code' || !group) {
     throw createHttpError('Invalid join code', 404);
   }
-
-  const existingMembership = await loadMembership(group.id, actorId);
-  if (existingMembership) {
+  if (result.outcome === 'already_member') {
     throw createHttpError('You are already a member of this group', 400, { group });
   }
 
-  await addMember(group.id, actorId, 'member');
-
   return {
     message: 'Successfully joined group',
-    group: {
-      id: group.id,
-      name: group.name,
-    },
+    group,
   };
 };
 
 export const leaveGroupAction = async ({
   actorId,
   groupId,
-  loadMembership,
-  countAdmins,
-  countMembers,
-  deleteGroup,
-  removeMembership,
+  leaveGroup,
 }) => {
-  const membership = await loadMembership(groupId, actorId);
-  if (!membership) {
+  const result = await leaveGroup(groupId, actorId);
+  if (!result || result.outcome === 'not_member') {
     throw createHttpError('Not a member of this group', 404);
   }
-
-  if (membership.role === 'admin') {
-    const adminCount = await countAdmins(groupId);
-
-    if (Number(adminCount) === 1) {
-      const memberCount = await countMembers(groupId);
-
-      if (Number(memberCount) > 1) {
-        throw createHttpError('You must promote another admin before leaving, or delete the group.', 400);
-      }
-
-      await deleteGroup(groupId);
-      return { message: 'Group deleted as the last member left' };
-    }
+  if (result.outcome === 'deleted_group') {
+    return { message: 'Group deleted as the last member left' };
   }
-
-  await removeMembership(groupId, actorId);
-  return { message: 'Left group successfully' };
+  // A sole admin leaving a group with members hands admin to the longest-standing member.
+  return result.promoted_user_id != null
+    ? { message: 'Left group successfully', promotedUserId: Number(result.promoted_user_id) }
+    : { message: 'Left group successfully' };
 };
 
 export const removeGroupMemberAction = async ({
   actorId,
   groupId,
   targetUserId,
-  loadMembership,
-  loadTargetMembership,
-  removeMembership,
+  removeMember,
 }) => {
-  await requireGroupAdmin(loadMembership, groupId, actorId);
-
   if (String(actorId) === String(targetUserId)) {
     throw createHttpError('Use the leave endpoint to remove yourself', 400);
   }
 
-  const targetMembership = await loadTargetMembership(groupId, targetUserId);
-  if (!targetMembership) {
-    throw createHttpError('User is not a member of this group', 404);
-  }
-
-  await removeMembership(groupId, targetUserId);
+  const outcome = await removeMember(groupId, actorId, targetUserId);
+  if (outcome === 'not_admin') throw createHttpError('Admin permission required', 403);
+  if (outcome === 'self') throw createHttpError('Use the leave endpoint to remove yourself', 400);
+  if (outcome === 'not_member') throw createHttpError('User is not a member of this group', 404);
   return { message: 'User removed successfully' };
 };
 

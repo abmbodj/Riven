@@ -23,12 +23,17 @@ Exit 0 = matches baseline; 1 = new violation; 2 = a baseline violation is gone.
 
 - **Real code**: the action functions in `_shared/groupActionsCore.mjs` and
   `_shared/groupSessionsCore.mjs`, imported directly.
-- **Mirrors**: their persistence callbacks from `group-actions/index.ts` (85-110, 240-327)
-  and `group-sessions/index.ts`, one SQL statement each, over in-memory tables with the
-  `group_members` primary key and the FK to `study_groups` (cascade on delete).
+- **Mirrors**: join, leave and remove call the locked SQL functions `group_join`,
+  `group_leave` and `group_remove_member` (migration
+  `20261130100000_atomic_group_membership.sql`). Each locks the `study_groups` row before
+  deciding, so the checker models each as **one atomic step** (a mirror of the SQL).
+  `cram_responses` writes go through the session-active trigger (refused with 409 once
+  the session ended). Sessions persistence mirrors `group-sessions/index.ts`.
 - **Replay scheduler**: every statement is a scheduling point; DFS over all interleavings
-  of the two concurrent requests in each scenario.
-- **Static check**: scans `group-actions/index.ts` for any action that changes a member role.
+  of the concurrent requests in each scenario.
+- **Real-lock evidence**: the atomic-step assumption rests on the SQL row locks, so the
+  `group-integrity` journey (`riven-verify run group-integrity`) races real requests
+  against real Postgres for each scenario.
 
 | Invariant | Statement |
 |---|---|
@@ -40,16 +45,16 @@ Exit 0 = matches baseline; 1 = new violation; 2 = a baseline violation is gone.
 
 ## Known findings (baseline.json)
 
-1. **Two admins leaving (or removing each other) at once leave an admin-less group** (`G1`):
-   each request counts 2 admins / checks its own admin role before either delete lands.
-2. **Join racing the last member's leave** (`G2`, `G3`): the join can insert, then the
-   group delete cascades it away while the joiner is told "Successfully joined"; or the
-   insert hits the FK and returns 500.
-3. **Double-tap join returns 500** (`G3 | double-join`): check-then-insert hits the PK.
-4. **Response after end** (`G4`): `respondToGroupSessionCardAction` checks `status='active'`
-   then upserts without a guard.
-5. **No way to promote** (`G5 | static`): `leaveGroupAction` demands "promote another
-   admin", but no endpoint (or RPC/client write) changes a member's role.
+None. Fixed on 2026-11-30 (approved) by the locked SQL functions and trigger in
+`20261130100000_atomic_group_membership.sql`:
+
+1. Two admins leaving or removing each other at once left an admin-less group (`G1`).
+2. A join racing the last member's leave reported success into a deleted group, or
+   returned a raw FK 500 (`G2`, `G3`).
+3. A double-tapped join returned a raw PK 500 (`G3 | double-join`); now a 400.
+4. A cram answer could be stored after the session ended (`G4`); now refused.
+5. A sole admin of a group with members could never leave (`G5`); leaving now promotes
+   the longest-standing member (decided 2026-11-30; there is no promote UI).
 
 ## Scope and limits
 
@@ -60,11 +65,11 @@ Group creation, decks/folders/files, meetups and availability (SQL RPCs in
 
 | Check part | Real code |
 |---|---|
-| imported | `_shared/groupActionsCore.mjs` 168-257, `_shared/groupSessionsCore.mjs` 86-141 |
-| `groupPersistence` | `group-actions/index.ts` 85-110, 240-327; `group-sessions/index.ts` 131-190 |
+| imported | `_shared/groupActionsCore.mjs` join/leave/remove actions, `_shared/groupSessionsCore.mjs` respond/end |
+| `groupPersistence` | `migrations/20261130100000_atomic_group_membership.sql` (group_join, group_leave, group_remove_member, cram trigger); `group-sessions/index.ts` session persistence |
 
 **Sync commit: `a2da44d`.**
 
 ```bash
-git log --oneline a2da44d..HEAD -- supabase/functions/_shared/groupActionsCore.mjs supabase/functions/_shared/groupSessionsCore.mjs supabase/functions/group-actions supabase/functions/group-sessions
+git log --oneline a2da44d..HEAD -- supabase/migrations/20261130100000_atomic_group_membership.sql supabase/functions/_shared/groupActionsCore.mjs supabase/functions/_shared/groupSessionsCore.mjs supabase/functions/group-actions supabase/functions/group-sessions
 ```

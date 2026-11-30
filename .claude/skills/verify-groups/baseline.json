@@ -1,12 +1,4 @@
 {
-  "knownViolations": [
-    "G1-group-keeps-an-admin | admins-remove-each-other",
-    "G1-group-keeps-an-admin | two-admins-leave",
-    "G2-join-success-is-true | join-while-last-member-leaves",
-    "G3-no-500-on-races | double-join",
-    "G3-no-500-on-races | join-while-last-member-leaves",
-    "G4-no-writes-to-ended-session | respond-while-session-ends",
-    "G5-sole-admin-can-leave | static"
-  ],
+  "knownViolations": [],
   "note": "Violations against the real groupActionsCore/groupSessionsCore at the sync commit in SKILL.md. Remove an entry only after the fix is merged and the checker lists it under baseline.fixed."
 }

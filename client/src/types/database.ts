@@ -3625,6 +3625,25 @@ export type Database = {
           username: string
         }[]
       }
+      group_join: {
+        Args: { p_join_code: string; p_user_id: number }
+        Returns: {
+          group_id: string
+          group_name: string
+          outcome: string
+        }[]
+      }
+      group_leave: {
+        Args: { p_group_id: string; p_user_id: number }
+        Returns: {
+          outcome: string
+          promoted_user_id: number
+        }[]
+      }
+      group_remove_member: {
+        Args: { p_actor_id: number; p_group_id: string; p_target_id: number }
+        Returns: string
+      }
       is_group_admin: { Args: { target_group_id: string }; Returns: boolean }
       is_group_creator: { Args: { target_group_id: string }; Returns: boolean }
       is_group_member: { Args: { target_group_id: string }; Returns: boolean }
