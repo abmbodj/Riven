@@ -1,0 +1,15 @@
+{
+  "//": "Public build settings for rivenos.com (they ship in the browser bundle; no secrets here). Read by build-production.mjs.",
+  "VITE_SUPABASE_URL": "https://ghmnsmjipdbpnrohjyrg.supabase.co",
+  "VITE_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdobW5zbWppcGRicG5yb2hqeXJnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE0MzEwNjUsImV4cCI6MjA4NzAwNzA2NX0.lvq9fB5gGZkLzHAm8GeTP509VL-Zmu7JUzVulQ2bhZo",
+  "VITE_TURNSTILE_SITE_KEY": "0x4AAAAAAACsdCVu066jzQwuo",
+  "VITE_RC_IOS_API_KEY": "appl_FBLMatMqvuZuiqRjGRKCDOEbEas",
+  "VITE_STRIPE_PRICE_MONTHLY": "price_1T6LPsLYlsIF3kiqi3vNu8q5",
+  "VITE_STRIPE_PRICE_ANNUAL": "price_1TC5KWLYlsIF3kiq2Sdk7pHl",
+  "VITE_API_URL": "",
+  "VITE_SKIP_TURNSTILE": "false",
+  "VITE_E2E_FIXTURES": "false",
+  "VITE_ENABLE_LEGACY_AUTH_BRIDGE": "false",
+  "VITE_SENTRY_DSN": "https://a2046e90f4a5c04f6132a2984e63a2dd@o4511982802567168.ingest.us.sentry.io/4512035318202368",
+  "VITE_SENTRY_ENVIRONMENT": "production"
+}

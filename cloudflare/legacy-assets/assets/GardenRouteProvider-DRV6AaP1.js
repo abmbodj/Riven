@@ -1,0 +1,1 @@
+import{j as o}from"./vendor-react-DG644mxh.js";import{G as t}from"./GardenContext-Ce0SU7Ar.js";import"./index-_TR3INAn.js";import"./vendor-supabase-BBHTcFuD.js";import"./vendor-db-Dob3nYDb.js";function n({children:r}){return o.jsx(t,{children:r})}export{n as default};

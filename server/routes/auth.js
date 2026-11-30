@@ -342,7 +342,7 @@ module.exports = function registerAuthRoutes({
             const token = jwt.sign({ id: userId, email: email.toLowerCase(), role: 'user', jti: crypto.randomUUID() }, jwtSecret, { expiresIn: '30d' });
 
             // Set httpOnly cookie (secure in production)
-            // Cross-origin (Vercel frontend → Render backend) requires sameSite 'none' + secure
+            // Cross-origin (separately hosted frontend and API) requires sameSite 'none' + secure
             // Client also sends JWT via Authorization header as fallback for iOS PWA
             const isProd = process.env.NODE_ENV === 'production';
             res.cookie('token', token, {
