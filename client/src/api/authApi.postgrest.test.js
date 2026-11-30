@@ -222,10 +222,11 @@ describe('authApi PostgREST inserts', () => {
       pushToken: 'token-abc',
     });
 
+    // Must match the SQL function's parameter names (upsert_user_push_device(p_installation_id, ...)).
     expect(supabase.rpc).toHaveBeenCalledWith('upsert_user_push_device', {
-      installation_id_param: 'install-123',
-      platform_param: 'ios',
-      push_token_param: 'token-abc',
+      p_installation_id: 'install-123',
+      p_platform: 'ios',
+      p_push_token: 'token-abc',
     });
   });
 
@@ -236,7 +237,7 @@ describe('authApi PostgREST inserts', () => {
     await authApi.deactivatePushDevice('install-123');
 
     expect(supabase.rpc).toHaveBeenCalledWith('deactivate_user_push_device', {
-      installation_id_param: 'install-123',
+      p_installation_id: 'install-123',
     });
   });
 

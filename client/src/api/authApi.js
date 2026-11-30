@@ -5450,10 +5450,12 @@ export const upsertPushDevice = async ({
         throw new Error('pushToken is required');
     }
 
+    // Parameter names must match the SQL function (p_*); the old *_param names never
+    // matched, so no device was ever registered (none in production on 2026-11-30).
     const { error } = await supabase.rpc('upsert_user_push_device', {
-        installation_id_param: normalizedInstallationId,
-        platform_param: normalizedPlatform,
-        push_token_param: normalizedPushToken,
+        p_installation_id: normalizedInstallationId,
+        p_platform: normalizedPlatform,
+        p_push_token: normalizedPushToken,
     });
 
     if (error) _sbThrow(error);
@@ -5467,7 +5469,7 @@ export const deactivatePushDevice = async (installationId) => {
     }
 
     const { error } = await supabase.rpc('deactivate_user_push_device', {
-        installation_id_param: normalizedInstallationId,
+        p_installation_id: normalizedInstallationId,
     });
 
     if (error) _sbThrow(error);
