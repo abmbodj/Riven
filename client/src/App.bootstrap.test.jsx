@@ -46,12 +46,10 @@ const activeTheme = {
     is_active: true,
 };
 
-vi.mock('./api/authApi', () => ({
-    AUTH_SESSION_EXPIRED_CODE: 'AUTH_SESSION_EXPIRED',
-    AUTH_SESSION_EXPIRED_EVENT: 'riven-auth-session-expired',
+vi.mock('./api/authApi', async (importOriginal) => ({
+    ...(await importOriginal()),
     restoreSessionUser: restoreSessionUserMock,
     hydrateUserIfOnboardingMissing: vi.fn(async (user) => user),
-    getToken: vi.fn(() => null),
     setToken: vi.fn(),
     logout: vi.fn().mockResolvedValue(undefined),
 }));

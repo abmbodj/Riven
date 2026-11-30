@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   restoreSessionUser: vi.fn(),
+  logout: vi.fn(async () => {}),
   hydrateUserIfOnboardingMissing: vi.fn(async (user: unknown) => user),
   token: { value: 'token-at-start' as string | null },
 }));
@@ -22,16 +23,19 @@ vi.mock('../api/authApi', async (importOriginal) => ({
   hydrateUserIfOnboardingMissing: mocks.hydrateUserIfOnboardingMissing,
   getToken: () => mocks.token.value,
   setToken: (value: string | null) => { mocks.token.value = value; },
+  logout: mocks.logout,
 }));
 
 import { AuthProvider } from './AuthContext';
-import { AuthContext } from './authContextDef';
+import { AuthActionsContext, AuthContext } from './authContextDef';
 
 type AuthState = { user: { id: number } | null; loading: boolean } | null;
+type AuthActions = { signOut: () => Promise<void> } | null;
 let seen: AuthState = null;
-const record = (state: AuthState) => { seen = state; };
-function Probe({ onState }: { onState: (state: AuthState) => void }) {
-  onState(useContext(AuthContext) as AuthState);
+let actions: AuthActions = null;
+const record = (state: AuthState, nextActions: AuthActions) => { seen = state; actions = nextActions; };
+function Probe({ onState }: { onState: (state: AuthState, nextActions: AuthActions) => void }) {
+  onState(useContext(AuthContext) as AuthState, useContext(AuthActionsContext) as AuthActions);
   return null;
 }
 
@@ -51,7 +55,7 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('AuthProvider session restore', () => {
-  it('stops the spinner after 10 s and signs in when the slow restore arrives', async () => {
+  it('stops the spinner after 10 s and signs in when the slow restore arrives (with a refreshed token)', async () => {
     const restore = deferred<{ id: number }>();
     mocks.restoreSessionUser.mockReturnValue(restore.promise);
     render(<AuthProvider><Probe onState={record} /></AuthProvider>);
@@ -61,16 +65,30 @@ describe('AuthProvider session restore', () => {
     expect(seen?.loading).toBe(false);
     expect(seen?.user).toBeNull();
 
+    // The restore refreshed the expired token before answering: still the same session.
+    mocks.token.value = 'refreshed-token';
     await act(async () => { restore.resolve({ id: 7 }); });
     expect(seen?.user).toMatchObject({ id: 7 });
   });
 
-  it('ignores a late 401 when the session changed after the timeout', async () => {
+  it('ignores a late restore when the student signed out meanwhile', async () => {
+    const restore = deferred<{ id: number }>();
+    mocks.restoreSessionUser.mockReturnValue(restore.promise);
+    render(<AuthProvider><Probe onState={record} /></AuthProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+
+    await act(async () => { await actions?.signOut(); });
+    await act(async () => { restore.resolve({ id: 7 }); });
+    expect(seen?.user).toBeNull();
+  });
+
+  it('ignores a late 401 when the student signed out meanwhile', async () => {
     const restore = deferred<never>();
     mocks.restoreSessionUser.mockReturnValue(restore.promise);
     render(<AuthProvider><Probe onState={record} /></AuthProvider>);
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
 
+    await act(async () => { await actions?.signOut(); });
     mocks.token.value = 'fresh-manual-login';
     await act(async () => { restore.reject(Object.assign(new Error('Unauthorized'), { status: 401 })); });
     expect(mocks.token.value).toBe('fresh-manual-login');

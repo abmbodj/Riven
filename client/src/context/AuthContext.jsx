@@ -14,6 +14,11 @@ export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
     const [pendingTwoFactor, setPendingTwoFactor] = useState(null);
+    // Bumped by explicit sign-in/sign-out/account actions only (not by token refreshes, and not
+    // by sign-outs inside session restore), so a slow startup restore can tell whether the
+    // student changed accounts while it was running.
+    const authEpochRef = useRef(0);
+    const bumpAuthEpoch = () => { authEpochRef.current += 1; };
 
     // Ref to avoid stale closures in callbacks — lets us remove `user` from dependency arrays
     const userRef = useRef(user);
@@ -46,15 +51,16 @@ export function AuthProvider({ children }) {
 
             // A slow restore used to lose a 10 s race and show the signed-out screen with a
             // valid session. Now the timer only stops the spinner; the real result is still
-            // applied when it arrives, unless the session changed meanwhile (the student
-            // signed in or out by hand), so a late answer never overrides a newer one.
-            const tokenAtStart = authApi.getToken();
+            // applied when it arrives, unless the student signed in or out by hand meanwhile
+            // (authEpochRef), so a late answer never overrides a newer one. Not the token: the
+            // restore itself stores a refreshed token.
+            const epochAtStart = authEpochRef.current;
             let timedOut = false;
             const spinnerTimer = setTimeout(() => {
                 timedOut = true;
                 setLoading(false);
             }, 10000);
-            const stillCurrent = () => !timedOut || authApi.getToken() === tokenAtStart;
+            const stillCurrent = () => !timedOut || authEpochRef.current === epochAtStart;
 
             try {
                 const userData = await authApi.restoreSessionUser();
@@ -123,6 +129,7 @@ export function AuthProvider({ children }) {
     // ============ ACTION CALLBACKS (stable — no user in deps) ============
 
     const signIn = useCallback(async (email, password, options = {}) => {
+        bumpAuthEpoch();
         try {
             const data = await authApi.login(email, password, options);
 
@@ -150,6 +157,7 @@ export function AuthProvider({ children }) {
     }, []);
 
     const signUp = useCallback(async (username, email, password, captchaToken = null) => {
+        bumpAuthEpoch();
         const userData = await authApi.register(username, email, password, captchaToken);
         if (userData?.requiresEmailConfirmation) return userData;
         const next = await authApi.hydrateUserIfOnboardingMissing(userData);
@@ -158,6 +166,7 @@ export function AuthProvider({ children }) {
     }, []);
 
     const signInWithGoogle = useCallback(async (credential, options = {}) => {
+        bumpAuthEpoch();
         try {
             const data = await authApi.loginWithGoogle(credential, options);
             if (data.require2FA) {
@@ -186,6 +195,7 @@ export function AuthProvider({ children }) {
     }, []);
 
     const signInWithApple = useCallback(async (identityToken, rawNonce, appleUser, options = {}) => {
+        bumpAuthEpoch();
         try {
             const data = await authApi.loginWithApple(identityToken, rawNonce, appleUser, options);
             if (data.require2FA) {
@@ -210,6 +220,7 @@ export function AuthProvider({ children }) {
     }, []);
 
     const signInWith2FA = useCallback(async (challenge, code, options = {}) => {
+        bumpAuthEpoch();
         const keepSignedIn = typeof options.keepSignedIn === 'boolean'
             ? options.keepSignedIn
             : challenge?.keepSignedIn;
@@ -221,6 +232,7 @@ export function AuthProvider({ children }) {
     }, []);
 
     const signOut = useCallback(async () => {
+        bumpAuthEpoch();
         clearOnboardingDoneClient();
         const installationId = getStoredPushInstallationId();
         if (installationId) {
@@ -236,6 +248,7 @@ export function AuthProvider({ children }) {
     }, []);
 
     const cancelPendingTwoFactor = useCallback(() => {
+        bumpAuthEpoch();
         clearOnboardingDoneClient();
         authApi.logout().catch(console.warn);
         authApi.setToken(null);
@@ -257,6 +270,7 @@ export function AuthProvider({ children }) {
     }, []);
 
     const deleteAccount = useCallback(async (password) => {
+        bumpAuthEpoch();
         if (!userRef.current) throw new Error('Not logged in');
         await authApi.deleteAccount(password);
         clearOnboardingDoneClient();
