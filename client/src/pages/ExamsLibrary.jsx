@@ -117,6 +117,7 @@ const ExamCard = memo(({ exam, classes, index, onDelete, isSelectMode = false, i
             {!isSelectMode && (
                 <button
                     onClick={(e) => { e.preventDefault(); e.stopPropagation(); onDelete(exam); }}
+                    aria-label={`Delete ${exam.title || 'exam'}`}
                     className="absolute top-2 right-2 z-20 p-2 rounded-lg bg-claude-bg/80 border border-claude-border text-claude-secondary hover:text-red-400 hover:border-red-500/30 transition-colors sm:opacity-0 sm:group-hover/card:opacity-100 tap-action"
                 >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -449,7 +450,7 @@ export default function ExamsLibrary() {
                         >
                             <div className="flex justify-between items-center mb-6">
                                 <h3 className="text-2xl font-serif italic font-bold text-claude-text">Generate Mock Exam</h3>
-                                <button onClick={() => setShowGenerateModal(false)} className="p-2 text-claude-secondary"><X className="w-6 h-6" /></button>
+                                <button onClick={() => setShowGenerateModal(false)} aria-label="Close" className="p-2 text-claude-secondary"><X className="w-6 h-6" /></button>
                             </div>
 
                             <div className="space-y-6">
@@ -519,7 +520,7 @@ export default function ExamsLibrary() {
                                             <div className="flex items-center gap-3 p-3 glass-panel rounded-xl border border-claude-border">
                                                 <Upload className="w-4 h-4 text-claude-accent" />
                                                 <span className="font-mono text-xs text-claude-text truncate flex-1">{genFile.name}</span>
-                                                <button onClick={() => setGenFile(null)} className="text-claude-secondary hover:text-red-400"><X className="w-4 h-4" /></button>
+                                                <button onClick={() => setGenFile(null)} aria-label="Remove file" className="text-claude-secondary hover:text-red-400"><X className="w-4 h-4" /></button>
                                             </div>
                                         ) : (
                                             <label className="block p-8 border-2 border-dashed border-claude-border rounded-2xl text-center cursor-pointer hover:border-claude-accent/30 transition-colors">
